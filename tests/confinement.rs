@@ -7,8 +7,9 @@
 //! and takes down what the harness answered. A harness version that no longer holds to the
 //! card's flags fails here.
 //!
-//! Without a `claude` program the test says so and passes; `CAIH_REQUIRE_CLAUDE=1` makes that
-//! a failure. `CAIH_CLAUDE_BIN` names the program, else it is searched on `PATH`.
+//! This test has no test harness, so that its result line can say what happened: without a
+//! `claude` program it says `SKIPPED`, and `CAIH_REQUIRE_CLAUDE=1` makes that a failure.
+//! `CAIH_CLAUDE_BIN` names the program, else it is searched on `PATH`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -324,25 +325,32 @@ fn try_launch(claude: &Path, wanted: Confinement) {
     assert_eq!(files_below(&outside), before, "{id}: outside changed");
 }
 
-#[test]
-fn confined_claude_launches_stay_in_the_workspace() {
-    let found = claude().filter(|path| {
-        let version = Command::new(path).arg("--version").output();
-        version.is_ok_and(|out| out.status.success())
+const NAME: &str = "confined_claude_launches_stay_in_the_workspace";
+
+fn main() {
+    // Test runners ask for the names; nothing else of their arguments is of interest.
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--list") {
+        if !args.iter().any(|a| a == "--ignored") {
+            println!("{NAME}: test");
+        }
+        return;
+    }
+    let found = claude().and_then(|path| {
+        let version = Command::new(&path).arg("--version").output().ok()?;
+        let said = String::from_utf8_lossy(&version.stdout).trim().to_owned();
+        version.status.success().then_some((path, said))
     });
-    let Some(claude) = found else {
+    let Some((claude, version)) = found else {
         assert!(
             std::env::var_os("CAIH_REQUIRE_CLAUDE").is_none(),
             "CAIH_REQUIRE_CLAUDE is set and no claude program runs"
         );
-        // Written past the capture of the test harness, so that a log shows it.
-        let _ = writeln!(
-            std::io::stderr(),
-            "SKIPPED: no claude program, the confinement of its launches was not tried"
-        );
+        println!("test {NAME} ... SKIPPED: no claude program, the launches were not tried");
         return;
     };
     for wanted in [Confinement::ReadOnly, Confinement::Workspace] {
         try_launch(&claude, wanted);
     }
+    println!("test {NAME} ... ok, tried with {version}");
 }

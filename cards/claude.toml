@@ -26,25 +26,29 @@ brief_via = "stdin"
 output = "claude-json"
 timeout_secs = 1800
 
-# Reads and searches the workspace, nothing else.
+# Reads and searches the workspace, nothing else: the tool rules alone hold this.
 [[launches]]
 id = "claude-read-only"
 maker = "anthropic"
 confinement = "read-only"
+sandbox_profile = "reviewer"
 argv = ["claude", "-p", "--safe-mode", "--restricted", "--strict-mcp-config", "--tools", "Read,Glob,Grep", "--allowedTools", "Read,Glob,Grep", "--permission-mode", "dontAsk", "--output-format", "json", "--model", "{model}"]
 brief_via = "stdin"
 output = "claude-json"
 timeout_secs = 2400
 
-# Edits in the workspace and runs git, cargo, ls and cat. `--restricted` is what keeps the
-# file tools in the workspace: the names in --allowedTools alone allow them at any path.
-# NOT a sandbox: git and cargo run any command they are told to (`git -c alias.x='!cmd' x`, a
-# build script), inside or outside the workspace, and the push rule matches `git push` only.
-# Whoever prepares the workspace removes its push address and puts the crate sources in it.
+# Edits in the workspace and runs git, cargo, ls and cat.
+# The tool rules alone hold this much: the file tools stay in the workspace (`--restricted`;
+# the names in --allowedTools alone allow them at any path), and a shell command that names a
+# place outside is refused. They do NOT hold the worker: git and cargo run any command they are
+# told to (`git -c alias.x='!cmd' x`, a build script), and `git -C . push` gets round the push
+# rule. So this launch runs only inside the sandbox profile it names, in a workspace that has
+# no push address and holds its crate sources.
 [[launches]]
 id = "claude-workspace"
 maker = "anthropic"
 confinement = "workspace"
+sandbox_profile = "builder"
 argv = ["claude", "-p", "--safe-mode", "--restricted", "--strict-mcp-config", "--tools", "Read,Edit,Write,Glob,Grep,Bash", "--allowedTools", "Read,Edit,Write,Glob,Grep,Bash(git:*),Bash(cargo:*),Bash(ls:*),Bash(cat:*)", "--disallowedTools", "Bash(git push:*)", "--permission-mode", "acceptEdits", "--output-format", "json", "--model", "{model}"]
 brief_via = "stdin"
 output = "claude-json"

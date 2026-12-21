@@ -52,7 +52,8 @@ pub enum BriefViaCard {
 
 /// What a confined launch lets the worker do. Both forms keep the harness's file tools in the
 /// workspace and leave out the account's settings, hooks, plugins, memory and MCP servers.
-/// Neither is a sandbox around the programs a worker starts (see [`Confinement::Workspace`]).
+/// Neither is a sandbox around the programs a worker starts (see [`Confinement::Workspace`]):
+/// that is the operating system's part, named by [`CardLaunch::sandbox_profile`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Confinement {
@@ -62,6 +63,16 @@ pub enum Confinement {
     /// are told to (`git -c alias.x='!command' x`, a build script), anywhere the account can
     /// reach: whoever starts the worker must not count on this launch to hold it there.
     Workspace,
+}
+
+/// The operating-system sandbox profile a launch has to run in, around the whole session. The
+/// card only names it: whoever starts the launch provides it, and does not start the launch
+/// where it cannot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SandboxProfile {
+    Builder,
+    Reviewer,
 }
 
 /// How a remote harness stages the repository under review on the other machine, as data.
@@ -101,6 +112,9 @@ pub struct CardLaunch {
     /// Absent: the launch is not confined.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confinement: Option<Confinement>,
+    /// The sandbox profile this launch requires. Every `workspace` launch names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_profile: Option<SandboxProfile>,
     #[serde(default = "default_timeout")]
     pub timeout_secs: u64,
     /// Declared maker served by this launch (e.g. "google", "anthropic", "deepseek").
@@ -308,6 +322,14 @@ pub fn validate_card(card: &HarnessCard, expected_stem: Option<&str>) -> Result<
         {
             bail!(
                 "harness card {}: launch {:?} brief_via file-arg requires {{brief_file}} in argv",
+                card.harness,
+                launch.id
+            );
+        }
+        // Its tool rules alone do not hold a worker that may run git and cargo.
+        if launch.confinement == Some(Confinement::Workspace) && launch.sandbox_profile.is_none() {
+            bail!(
+                "harness card {}: workspace launch {:?} names no sandbox_profile",
                 card.harness,
                 launch.id
             );

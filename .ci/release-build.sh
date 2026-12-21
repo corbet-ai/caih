@@ -23,6 +23,9 @@ export CARGO_INCREMENTAL=0
 # (a cargo home that has never built this tree holds none of them yet, and its paths would stay in the binary).
 (cd "$work" && cargo fetch --locked --target "$target")
 
+# No release without the confined launches tried: on this machine, against the `claude` program it has.
+(cd "$work" && CAIH_REQUIRE_CLAUDE=1 cargo test --locked --test confinement)
+
 sysroot=$(rustc --print sysroot)
 host=$(rustc -vV | sed -n 's/^host: //p')
 cargo_home=${CARGO_HOME:-$HOME/.cargo}

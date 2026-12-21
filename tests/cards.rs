@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use caih::{Confinement, HarnessCard, load_cards};
+use caih::{Confinement, HarnessCard, SandboxProfile, load_cards};
 
 #[test]
 fn repo_harness_cards_parse_and_have_unique_ids() {
@@ -152,6 +152,31 @@ fn every_confined_claude_launch_is_restricted() {
             );
         }
     }
+}
+
+#[test]
+fn a_workspace_launch_names_the_sandbox_it_requires() {
+    let cards = caih::embedded_cards().unwrap();
+    let claude = cards.iter().find(|c| c.harness == "claude").unwrap();
+    for (wanted, profile) in [
+        (Confinement::ReadOnly, SandboxProfile::Reviewer),
+        (Confinement::Workspace, SandboxProfile::Builder),
+    ] {
+        let launch = claude
+            .launches
+            .iter()
+            .find(|l| l.confinement == Some(wanted))
+            .unwrap();
+        assert_eq!(launch.sandbox_profile, Some(profile), "{}", launch.id);
+    }
+
+    let cards = Path::new(env!("CARGO_MANIFEST_DIR")).join("cards");
+    let good = std::fs::read_to_string(cards.join("claude.toml")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let without = good.replace("sandbox_profile = \"builder\"\n", "");
+    std::fs::write(dir.path().join("claude.toml"), without).unwrap();
+    let err = load_cards(dir.path()).unwrap_err().to_string();
+    assert!(err.contains("claude-workspace"), "{err}");
 }
 
 #[test]

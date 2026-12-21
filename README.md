@@ -54,13 +54,18 @@ What holds, tried with `claude` 2.1.354 by `tests/confinement.rs`:
 - In `workspace` a shell command that itself names a place outside (cat, ls,
   touch, cp, a redirection, a `git diff` path) is refused.
 
-What does **not** hold: `workspace` is not a sandbox. git and cargo run any
+What the tool rules do **not** hold: `workspace` is not a sandbox. git and cargo run any
 command they are told to (`git -c alias.x='!command' x`, a build script or test
 of the repository), and that command reads and writes whatever the account can,
 and reaches the network. The push rule matches `git push` only (`git -C . push`
-pushes). Do not give this launch work that must be held in the workspace unless
-something outside the harness holds it there. Besides git, cargo, ls and cat,
-accepting edits also lets touch, mkdir and rm run inside the workspace.
+pushes). Besides git, cargo, ls and cat, accepting edits also lets touch, mkdir
+and rm run inside the workspace.
+
+That part is the operating system's. A launch names the sandbox it requires as
+`sandbox_profile` (`builder` or `reviewer`), around the whole session:
+`claude-workspace` names `builder`, `claude-read-only` names `reviewer`. The card
+only names it. A caller provides the profile and refuses the launch where it
+cannot; a `workspace` launch that names none fails to load.
 
 Whoever prepares a workspace for it:
 
@@ -70,9 +75,9 @@ Whoever prepares a workspace for it:
   file tools cannot read the account's cargo home, and it is not opened.
 
 `tests/confinement.rs` asks no model: a stand-in for the API on the same machine
-orders the calls. Without a `claude` program it prints `SKIPPED` and passes;
-with `CAIH_REQUIRE_CLAUDE=1` that is a failure. `CAIH_CLAUDE_BIN` names the
-program.
+orders the calls. Without a `claude` program its result line says `SKIPPED`; with
+`CAIH_REQUIRE_CLAUDE=1` that is a failure, and the release build sets it, so a
+release needs a `claude` program. `CAIH_CLAUDE_BIN` names the program.
 
 In the library `load_cards` reads a directory and `embedded_cards` returns the
 cards of this repository, compiled in.
