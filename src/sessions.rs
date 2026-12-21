@@ -268,12 +268,9 @@ fn read_journal(path: &Path) -> Result<Journal> {
         }
         match serde_json::from_slice(line) {
             Ok(record) => journal.records.push(record),
-            // A write that never finished (maybe cut inside a character). A whole JSON value
-            // is not one, so it stays an error like any other broken line.
-            Err(_)
-                if !line.ends_with(b"\n")
-                    && serde_json::from_slice::<IgnoredAny>(line).is_err() =>
-            {
+            // A whole JSON value is not an unfinished write: it stays an error like any other
+            // broken line.
+            Err(_) if unfinished_line(line) == line => {
                 journal.unfinished = line.to_vec();
             }
             Err(e) => {
@@ -336,6 +333,77 @@ fn append_line(journal: &mut File, line: &str) -> io::Result<()> {
     written
 }
 
+/// Take the writers' exclusive lock on the file beside `journal` (it holds no data); dropping the
+/// returned file releases it.
+fn lock_exclusive(journal: &Path) -> Result<File> {
+    let path = beside(journal, ".lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("open {}", path.display()))?;
+    file.lock()
+        .with_context(|| format!("lock {}", path.display()))?;
+    Ok(file)
+}
+
+/// Open `journal` for appending, its unfinished last line set aside; the caller holds the lock.
+fn open_for_append(journal: &Path, unfinished: &[u8]) -> Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(journal)
+        .with_context(|| format!("open {}", journal.display()))?;
+    if !unfinished.is_empty() {
+        set_aside(journal, &file, unfinished)?;
+    }
+    Ok(file)
+}
+
+/// Create the directory a journal lives in.
+fn create_parent(journal: &Path) -> Result<()> {
+    if let Some(parent) = journal.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    }
+    Ok(())
+}
+
+/// The last line of `bytes` when a write never finished it: no newline, and not a whole JSON
+/// value (maybe cut inside a character). Otherwise empty.
+fn unfinished_line(bytes: &[u8]) -> &[u8] {
+    let start = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    let last = &bytes[start..];
+    if last.trim_ascii().is_empty() || serde_json::from_slice::<IgnoredAny>(last).is_ok() {
+        &[]
+    } else {
+        last
+    }
+}
+
+/// Append `line`, one JSON value, as a line of its own to the JSON-lines file at `path`, the way
+/// the session journal is written: under the exclusive lock on `<path>.lock`, an unfinished last
+/// line moved to `<path>.torn` first, fsynced, and the file left as it was when that fails. The
+/// file and its directory are created when missing. What the line says is not checked.
+pub fn append_record(path: &Path, line: &str) -> Result<()> {
+    if line.contains('\n') || serde_json::from_str::<IgnoredAny>(line).is_err() {
+        bail!("a record is one JSON value on one line");
+    }
+    create_parent(path)?;
+    let path = resolve(path);
+    let _lock = lock_exclusive(&path)?;
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+    };
+    let mut file = open_for_append(&path, unfinished_line(&bytes))?;
+    append_line(&mut file, line).with_context(|| format!("append to {}", path.display()))
+}
+
 /// Append-only registry backed by a JSON-lines journal file.
 #[derive(Debug, Clone)]
 pub struct SessionRegistry {
@@ -348,12 +416,7 @@ impl SessionRegistry {
     /// Creates the parent directory; a missing journal file is an empty registry.
     pub fn open(path: impl AsRef<Path>, cards_dir: &Path) -> Result<SessionRegistry> {
         let path = path.as_ref().to_path_buf();
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("create {}", parent.display()))?;
-        }
+        create_parent(&path)?;
         let cards = load_cards(cards_dir)?;
         let reg = SessionRegistry { path, cards };
         // Parse eagerly so a corrupt journal fails here, not later.
@@ -364,21 +427,6 @@ impl SessionRegistry {
     /// Journal file path.
     pub fn path(&self) -> &Path {
         &self.path
-    }
-
-    /// Take the writers' exclusive lock on the file beside `journal` (it holds no data);
-    /// dropping the returned file releases it.
-    fn lock_exclusive(journal: &Path) -> Result<File> {
-        let path = beside(journal, ".lock");
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .with_context(|| format!("open {}", path.display()))?;
-        file.lock()
-            .with_context(|| format!("lock {}", path.display()))?;
-        Ok(file)
     }
 
     /// Take a reader's shared lock. No lock file means nothing was ever appended under one;
@@ -441,7 +489,7 @@ impl SessionRegistry {
     /// when validation fails.
     pub fn append(&self, session: &Session) -> Result<()> {
         let journal = resolve(&self.path);
-        let _lock = Self::lock_exclusive(&journal)?;
+        let _lock = lock_exclusive(&journal)?;
         let Journal {
             records,
             unfinished,
@@ -474,15 +522,7 @@ impl SessionRegistry {
         }
         validate(&self.cards, last.map(|p| p.state), session)?;
         let line = serde_json::to_string(session).context("serialize session")?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(&journal)
-            .with_context(|| format!("open {}", journal.display()))?;
-        if !unfinished.is_empty() {
-            set_aside(&journal, &file, &unfinished)?;
-        }
+        let mut file = open_for_append(&journal, &unfinished)?;
         append_line(&mut file, &line)
             .with_context(|| format!("append to {}", journal.display()))?;
         Ok(())

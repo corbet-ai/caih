@@ -206,3 +206,51 @@ fn a_whole_value_that_is_not_a_record_is_refused_not_set_aside() {
     assert_eq!(read(&journal), damaged);
     assert!(!tmp.path().join("sessions.jsonl.torn").exists());
 }
+
+#[test]
+fn another_journal_is_appended_the_same_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new/results.jsonl");
+    caih::append_record(&path, r#"{"n":1}"#).unwrap();
+    // A writer that died mid-line, then a whole record without its newline.
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    std::io::Write::write_all(&mut file, br#"{"n":"#).unwrap();
+    caih::append_record(&path, r#"{"n":2}"#).unwrap();
+    std::io::Write::write_all(&mut file, br#"{"n":3}"#).unwrap();
+    caih::append_record(&path, r#"{"n":4}"#).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n{\"n\":4}\n"
+    );
+    let aside = std::fs::read_to_string(dir.path().join("new/results.jsonl.torn")).unwrap();
+    assert_eq!(aside, "{\"n\":\n");
+    assert!(dir.path().join("new/results.jsonl.lock").exists());
+
+    for bad in ["", "not json", "{\"n\":5}\n", "{}\n{}"] {
+        assert!(caih::append_record(&path, bad).is_err(), "{bad:?}");
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 4);
+}
+
+#[test]
+fn writers_at_the_same_time_lose_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("results.jsonl");
+    std::thread::scope(|scope| {
+        for writer in 0..8 {
+            let path = &path;
+            scope.spawn(move || {
+                for n in 0..25 {
+                    let line = format!("{{\"writer\":{writer},\"n\":{n}}}");
+                    caih::append_record(path, &line).unwrap();
+                }
+            });
+        }
+    });
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines: std::collections::HashSet<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 200);
+}

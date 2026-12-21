@@ -1,7 +1,9 @@
 //! Run a command with a minimal environment, sanitized `PATH`, optional stdin file (so briefs
 //! never enter argv), and a process-group timeout kill.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -58,7 +60,7 @@ pub enum HarnessOutcome {
 }
 
 /// Settings of one run.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Spec<'a> {
     pub argv: &'a [String],
     pub cwd: Option<&'a Path>,
@@ -69,6 +71,86 @@ pub struct Spec<'a> {
     pub env_unset: &'a [String],
     /// Optional file attached directly to the child's stdin (otherwise stdin is `/dev/null`).
     pub stdin_file: Option<&'a Path>,
+}
+
+/// Names only: a value passed to a child never reaches a log through this.
+impl fmt::Debug for Spec<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&str> = self.env.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("Spec")
+            .field("argv", &self.argv)
+            .field("cwd", &self.cwd)
+            .field("timeout", &self.timeout)
+            .field("env", &names)
+            .field("env_unset", &self.env_unset)
+            .field("stdin_file", &self.stdin_file)
+            .finish()
+    }
+}
+
+/// The variables that the servers handed to a harness need, by server id: the `requires_env` of
+/// what `cait render` writes.
+pub type RequiresEnv = BTreeMap<String, Vec<String>>;
+
+/// A variable that a server needs and the harness would not get. It holds names, never a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingEnv {
+    pub server: String,
+    pub variable: String,
+    why: &'static str,
+}
+
+impl fmt::Display for MissingEnv {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            server,
+            variable,
+            why,
+        } = self;
+        write!(
+            f,
+            "server {server:?} needs the variable {variable:?}, which {why}"
+        )
+    }
+}
+
+impl std::error::Error for MissingEnv {}
+
+/// The entries to add to [`Spec::env`] so that a harness can hand its servers what they need:
+/// every variable `requires` names, with its value in `parent` (the launcher's own environment,
+/// `std::env::vars_os()`), and no other.
+///
+/// Refused when one is not set, is empty, is not text, or is in `unset` (what the launch removes,
+/// as given in [`Spec::env_unset`]). A launcher that gets this error starts nothing and exits 2.
+pub fn required_env<I>(
+    requires: &RequiresEnv,
+    unset: &[String],
+    parent: I,
+) -> std::result::Result<Vec<(String, String)>, MissingEnv>
+where
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    let parent: HashMap<OsString, OsString> = parent.into_iter().collect();
+    let mut needed = BTreeMap::new();
+    for (server, names) in requires {
+        for name in names {
+            let missing = |why| MissingEnv {
+                server: server.clone(),
+                variable: name.clone(),
+                why,
+            };
+            if unset.contains(name) {
+                return Err(missing("the launch removes"));
+            }
+            let value = parent
+                .get(OsStr::new(name))
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| missing("is not set or is empty"))?;
+            let value = value.to_str().ok_or_else(|| missing("is not text"))?;
+            needed.insert(name.clone(), value.to_owned());
+        }
+    }
+    Ok(needed.into_iter().collect())
 }
 
 /// Build a safe `PATH` by combining optional `extra` (`CAI_PATH`) in front of `old` (`PATH`).
@@ -299,7 +381,10 @@ fn spawn_command(spec: &Spec) -> Result<Child> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env_clear();
-    let child_env = minimal_env_unset(std::env::vars(), spec.env_unset, spec.env);
+    // Not `std::env::vars`: it panics on a variable that is not text, and prints its value.
+    let parent = std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
+    let child_env = minimal_env_unset(parent, spec.env_unset, spec.env);
     cmd.envs(child_env);
 
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);

@@ -24,6 +24,18 @@ whole file at one kind it does not know. So `unsupported` is still **written** a
 it is read under either name. `parse` does not fill `http_status` or the error's
 `retry_after_secs`: a parsed retry delay is in `Parsed.retry_after_secs`.
 
+## The servers' variables
+
+`cait render` names, by server id, the variables each server needs
+(`requires_env`). Before a launcher starts a harness that is handed servers,
+`required_env` looks every one up in the launcher's own environment and returns
+the entries for `Spec.env`: those variables and no other, on top of the minimal
+environment. A variable that is not set, is empty, is not text or is removed by
+the launch is refused by server and name, never with a value, and the launcher
+starts nothing and exits 2. Printing a `Spec` shows the names of its variables
+only. `claude` hands its environment on to its servers (tried with 2.1.354);
+with `--safe-mode`, which the confined launches set, it starts none.
+
 ## Binary
 
 `caih` is a thin inspector over the library (it never executes a harness).
@@ -72,6 +84,10 @@ writes whatever the account can and reaches the network. Besides git, cargo, ls
 and cat, accepting edits also lets touch, mkdir and rm run inside the workspace.
 `git add`, `rm`, `restore` and `commit` with `--pathspec-from-file=<file
 outside>` print that file's first line in their error.
+
+A confined launch also starts no MCP server, one named with `--mcp-config`
+included (`--safe-mode`, tried with `claude` 2.1.354): do not order one with a
+server.
 
 That part is the operating system's. A launch names the sandbox it requires as
 `sandbox_profile` (`builder` or `reviewer`), around the whole session:
@@ -149,6 +165,9 @@ legal. File resolution: `--sessions-file`, then `$CAIH_SESSIONS_FILE`, then
 
 Non-goals: no session herding, no terminal multiplexer or placement, and no
 process control.
+
+`append_record` appends one line of JSON to any other journal of this kind, with
+the same lock, the same care for an unfinished last line and the same fsync.
 
 ## Release
 
