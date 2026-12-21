@@ -412,8 +412,7 @@ fn assert_waits_for_the_lock(dir: &tempfile::TempDir, work: impl FnOnce() + Send
         "did not wait for the journal lock"
     );
     lock.unlock().unwrap();
-    rx.recv_timeout(Duration::from_secs(30))
-        .expect("never got the released lock");
+    rx.recv().expect("never got the released lock");
     worker.join().unwrap();
 }
 

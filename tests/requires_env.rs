@@ -10,6 +10,8 @@ use caih::proc::{self, Spec};
 use caih::{RequiresEnv, required_env};
 
 const MARKER: &str = "marker-7f3a-value";
+/// These tests are not about time: a budget that cannot run out, however busy the machine.
+const NO_LIMIT: Duration = Duration::from_secs(u32::MAX as u64);
 
 fn requires(server: &str, names: &[&str]) -> RequiresEnv {
     let names = names.iter().map(|n| (*n).to_owned()).collect();
@@ -72,7 +74,7 @@ fn the_child_gets_what_is_named_and_nothing_else_and_no_value_is_printed() {
     let spec = Spec {
         argv: &argv,
         cwd: None,
-        timeout: Duration::from_secs(30),
+        timeout: NO_LIMIT,
         env: &env,
         env_unset: &[],
         stdin_file: None,
@@ -107,7 +109,7 @@ fn a_variable_that_is_not_text_does_not_stop_a_run() {
         let spec = Spec {
             argv: &argv,
             cwd: None,
-            timeout: Duration::from_secs(30),
+            timeout: NO_LIMIT,
             env: &[],
             env_unset: &[],
             stdin_file: None,

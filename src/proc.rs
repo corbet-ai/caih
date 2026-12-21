@@ -6,8 +6,9 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::File;
 use std::io::Read;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread;
@@ -418,18 +419,13 @@ fn spawn_command(spec: &Spec) -> Result<Child> {
 pub fn run(spec: &Spec) -> Result<Outcome> {
     let start = Instant::now();
     let mut child = spawn_command(spec)?;
-    let pid = child.id();
     let out = drain(child.stdout.take());
     let err = drain(child.stderr.take());
-    let (code, timed_out) = match child.wait_timeout(spec.timeout)? {
-        Some(status) => (status.code(), false),
-        None => {
-            kill_group(pid);
-            let _ = child.wait();
-            wait_group_dead(pid, Duration::from_millis(500));
-            (None, true)
-        }
+    let ended = match child.wait_timeout(spec.timeout)? {
+        Some(status) => Some(status),
+        None => end_at_deadline(&mut child)?,
     };
+    let (code, timed_out) = (ended.and_then(|status| status.code()), ended.is_none());
     let stdout = out.join().unwrap_or_default();
     let stderr = err.join().unwrap_or_default();
     Ok(Outcome {
@@ -494,7 +490,7 @@ where
     let mut forwarded_sig: Option<i32> = None;
     let mut sig_deadline: Option<Instant> = None;
 
-    let finish_exited = |status: std::process::ExitStatus,
+    let finish_exited = |status: ExitStatus,
                          forwarded_sig: &mut Option<i32>,
                          out: thread::JoinHandle<String>,
                          err: thread::JoinHandle<String>|
@@ -546,9 +542,7 @@ where
         let now = Instant::now();
         let eff_deadline = sig_deadline.unwrap_or(deadline);
         if now >= eff_deadline {
-            kill_group(pid);
-            let _ = child.wait();
-            wait_group_dead(pid, Duration::from_millis(500));
+            let ended = end_at_deadline(&mut child)?;
             let stdout = out.join().unwrap_or_default();
             let stderr = err.join().unwrap_or_default();
             let seconds = start.elapsed().as_secs_f64();
@@ -559,10 +553,10 @@ where
                 });
             }
             return Ok(HarnessOutcome::Completed(Outcome {
-                code: None,
+                code: ended.and_then(|status| status.code()),
                 stdout,
                 stderr,
-                timed_out: true,
+                timed_out: ended.is_none(),
                 seconds,
             }));
         }
@@ -572,6 +566,17 @@ where
             return Ok(finish_exited(status, &mut forwarded_sig, out, err));
         }
     }
+}
+
+/// The time budget is used up: end the child's process group and say how the child ended.
+/// `None`: this call ended it. `Some`: it had ended by itself and the wait was late to see that,
+/// which happens on a busy machine; such a child has not timed out and keeps its exit status.
+fn end_at_deadline(child: &mut Child) -> std::io::Result<Option<ExitStatus>> {
+    let pid = child.id();
+    kill_group(pid);
+    let status = child.wait()?;
+    wait_group_dead(pid, Duration::from_millis(500));
+    Ok((status.signal() != Some(libc::SIGKILL)).then_some(status))
 }
 
 fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<String> {
@@ -638,22 +643,38 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    fn sh(script: &str, secs: u64) -> Outcome {
-        let argv = vec!["sh".to_string(), "-c".into(), script.into()];
-        run(&Spec {
-            argv: &argv,
+    /// The budget of a test that is not about time: it cannot run out, however busy the machine.
+    const NO_LIMIT: Duration = Duration::from_secs(u32::MAX as u64);
+
+    fn spec(argv: &[String], timeout: Duration) -> Spec<'_> {
+        Spec {
+            argv,
             cwd: None,
-            timeout: Duration::from_secs(secs),
+            timeout,
             env: &[],
             env_unset: &[],
             stdin_file: None,
-        })
-        .unwrap()
+        }
+    }
+
+    /// Block until the child has ended and leave it unreaped, for the code under test to find.
+    fn wait_until_ended(pid: u32) {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let flags = libc::WEXITED | libc::WNOWAIT;
+        while unsafe { libc::waitid(libc::P_PID, pid, &mut info, flags) } != 0 {
+            let error = std::io::Error::last_os_error();
+            assert_eq!(error.kind(), std::io::ErrorKind::Interrupted, "{error}");
+        }
+    }
+
+    fn sh(script: &str, timeout: Duration) -> Outcome {
+        let argv = vec!["sh".to_string(), "-c".into(), script.into()];
+        run(&spec(&argv, timeout)).unwrap()
     }
 
     #[test]
     fn captures_output_and_exit_code() {
-        let o = sh("echo out; echo err >&2; exit 3", 10);
+        let o = sh("echo out; echo err >&2; exit 3", NO_LIMIT);
         assert_eq!(o.code, Some(3));
         assert_eq!(o.stdout, "out\n");
         assert_eq!(o.stderr, "err\n");
@@ -662,9 +683,12 @@ mod tests {
 
     #[test]
     fn a_timeout_kills_the_command_and_its_children() {
-        let o = sh("sleep 30 & sleep 30", 1);
+        // The output pipes close only when the background child is gone too, so returning before
+        // the sleeps would have ended says that both were killed.
+        let o = sh("sleep 1000 & sleep 1000", Duration::from_secs(1));
         assert!(o.timed_out);
-        assert!(o.seconds < 10.0);
+        assert_eq!(o.code, None);
+        assert!(o.seconds < 1000.0);
     }
 
     #[test]
@@ -716,15 +740,7 @@ mod tests {
         // Test directly with a non-shell binary (`env`) so shell builtins like SHLVL/PWD do not
         // confuse the check.
         let argv = vec!["env".to_string()];
-        let o = run(&Spec {
-            argv: &argv,
-            cwd: None,
-            timeout: Duration::from_secs(10),
-            env: &[],
-            env_unset: &[],
-            stdin_file: None,
-        })
-        .unwrap();
+        let o = run(&spec(&argv, NO_LIMIT)).unwrap();
         assert!(o.success());
         for line in o.stdout.lines() {
             let key = line.split('=').next().unwrap_or("");
@@ -745,7 +761,7 @@ mod tests {
         let o = run(&Spec {
             argv: &argv,
             cwd: None,
-            timeout: Duration::from_secs(5),
+            timeout: NO_LIMIT,
             env: &[],
             env_unset: &[],
             stdin_file: Some(&brief),
@@ -758,20 +774,11 @@ mod tests {
     #[test]
     fn completed_child_is_not_marked_timed_out_after_slow_on_spawn() {
         let argv = vec!["sh".to_string(), "-c".into(), "printf ok".into()];
-        let outcome = run_harness(
-            &Spec {
-                argv: &argv,
-                cwd: None,
-                timeout: Duration::from_millis(150),
-                env: &[],
-                env_unset: &[],
-                stdin_file: None,
-            },
-            |_pgid| {
-                thread::sleep(Duration::from_millis(250));
-                Ok(())
-            },
-        )
+        // `on_spawn` returns only when the child has ended, and no budget is left after it.
+        let outcome = run_harness(&spec(&argv, Duration::ZERO), |pid| {
+            wait_until_ended(pid);
+            Ok(())
+        })
         .unwrap();
         match outcome {
             HarnessOutcome::Completed(out) => {
@@ -787,5 +794,19 @@ mod tests {
                 panic!("unexpected interruption by signal {signal}");
             }
         }
+    }
+
+    /// What a wait that wakes late finds: the budget is gone and the child is not yet reaped.
+    #[test]
+    fn a_child_that_ended_before_the_kill_is_not_timed_out() {
+        let argv = vec!["sh".to_string(), "-c".into(), "exit 3".into()];
+        let mut child = spawn_command(&spec(&argv, NO_LIMIT)).unwrap();
+        wait_until_ended(child.id());
+        let ended = end_at_deadline(&mut child).unwrap();
+        assert_eq!(ended.and_then(|status| status.code()), Some(3));
+
+        let argv = vec!["sleep".to_string(), "1000".into()];
+        let mut child = spawn_command(&spec(&argv, NO_LIMIT)).unwrap();
+        assert_eq!(end_at_deadline(&mut child).unwrap(), None);
     }
 }
