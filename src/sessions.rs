@@ -6,21 +6,18 @@
 //! session must exist on a loaded card, so the registry validates against the same cards the
 //! rest of the crate uses.
 //!
-//! The journal is one JSON object per line, appended and fsynced. Writers hold an exclusive
-//! lock on `<journal>.lock` from the check of the last state to the fsync, so concurrent
-//! writers are serialized; readers hold it shared.
-//!
-//! A last line without a newline that is not a whole JSON value was never acknowledged (the
-//! writer died mid-line, or has not finished). Readers ignore it, the next writer moves it to
-//! `<journal>.torn`, and both say so on standard error. A broken line that ends in a newline
-//! is an error. An append that fails leaves the journal as it was.
+//! The journal is one JSON object per line, written and read through `cfrgl::journal` as
+//! state: writers hold `<journal>.lock` from the check of the last state until the line is on
+//! the disk, readers share it, an append that fails leaves the journal as it was, and a last
+//! line a writer never finished is ignored by readers and moved to `<journal>.torn` by the next
+//! writer, both saying so on standard error. A damaged whole line is an error here: what a
+//! session may do next depends on every record before it.
 
-use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use cfrgl::journal::{Journal, Warning};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
@@ -209,157 +206,21 @@ fn validate(cards: &[HarnessCard], last_state: Option<SessionState>, s: &Session
     Ok(())
 }
 
-/// The journal as it lies on disk.
-#[derive(Default)]
-struct Journal {
-    records: Vec<Session>,
-    /// A last line that has no newline and is not a whole JSON value; empty when there is none.
-    unfinished: Vec<u8>,
+/// One journal line as a record.
+fn parse_record(line: &[u8]) -> serde_json::Result<Session> {
+    serde_json::from_slice(line)
 }
 
-/// The file the journal path leads to, so that every name of one journal meets on one lock.
-/// A journal that does not exist yet is followed through a dangling symlink and placed in its
-/// resolved directory.
-fn resolve(path: &Path) -> PathBuf {
-    if let Ok(real) = std::fs::canonicalize(path) {
-        return real;
-    }
-    let mut path = path.to_path_buf();
-    // As many links as the kernel follows; a loop fails at open.
-    for _ in 0..40 {
-        let Ok(target) = std::fs::read_link(&path) else {
-            break;
-        };
-        // An absolute target replaces the whole path.
-        path = path.parent().unwrap_or(Path::new("")).join(target);
-    }
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-        return path;
-    };
-    let dir = if dir.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        dir
-    };
-    match std::fs::canonicalize(dir) {
-        Ok(dir) => dir.join(name),
-        Err(_) => path,
+/// Print the journal's warnings, but not the one for a damaged line: that is an error here.
+fn warn(warning: &Warning<'_>) {
+    if !matches!(warning, Warning::Damaged { .. }) {
+        eprintln!("warning: {warning}");
     }
 }
 
-/// The file `<journal><suffix>` beside the journal.
-fn beside(journal: &Path, suffix: &str) -> PathBuf {
-    let mut name = journal.to_path_buf().into_os_string();
-    name.push(suffix);
-    name.into()
-}
-
-/// Read the journal; the caller holds a lock. A missing file is an empty journal.
-fn read_journal(path: &Path) -> Result<Journal> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Journal::default()),
-        Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
-    };
-    let mut journal = Journal::default();
-    for (idx, line) in bytes.split_inclusive(|&b| b == b'\n').enumerate() {
-        if line.trim_ascii().is_empty() {
-            continue;
-        }
-        match serde_json::from_slice(line) {
-            Ok(record) => journal.records.push(record),
-            // A whole JSON value is not an unfinished write: it stays an error like any other
-            // broken line.
-            Err(_) if unfinished_line(line) == line => {
-                journal.unfinished = line.to_vec();
-            }
-            Err(e) => {
-                return Err(e).with_context(|| {
-                    format!("corrupt journal line {} in {}", idx + 1, path.display())
-                });
-            }
-        }
-    }
-    Ok(journal)
-}
-
-/// Cut the unfinished last line off the journal and keep its bytes in `<journal>.torn`.
-fn set_aside(path: &Path, journal: &File, unfinished: &[u8]) -> Result<()> {
-    let aside = beside(path, ".torn");
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&aside)
-        .and_then(|mut file| {
-            file.write_all(unfinished)?;
-            file.write_all(b"\n")?;
-            file.sync_all()
-        })
-        .with_context(|| format!("write {}", aside.display()))?;
-    journal
-        .metadata()
-        .and_then(|meta| journal.set_len(meta.len() - unfinished.len() as u64))
-        .and_then(|()| journal.sync_all())
-        .with_context(|| format!("cut {}", path.display()))?;
-    eprintln!(
-        "warning: {}: {} bytes of an unfinished last line moved to {}",
-        path.display(),
-        unfinished.len(),
-        aside.display()
-    );
-    Ok(())
-}
-
-/// Append `line` as a line of its own and fsync; on failure the journal keeps its old length.
-fn append_line(journal: &mut File, line: &str) -> io::Result<()> {
-    let len = journal.metadata()?.len();
-    let mut bytes = Vec::with_capacity(line.len() + 2);
-    if len > 0 {
-        // A complete record may lack its newline: do not glue this one onto it.
-        let mut last = [0u8];
-        journal.seek(SeekFrom::Start(len - 1))?;
-        journal.read_exact(&mut last)?;
-        if last != *b"\n" {
-            bytes.push(b'\n');
-        }
-    }
-    bytes.extend_from_slice(line.as_bytes());
-    bytes.push(b'\n');
-    let written = journal.write_all(&bytes).and_then(|()| journal.sync_all());
-    if written.is_err() {
-        // If this fails too, the next writer finds an unfinished line and sets it aside.
-        let _ = journal.set_len(len);
-    }
-    written
-}
-
-/// Take the writers' exclusive lock on the file beside `journal` (it holds no data); dropping the
-/// returned file releases it.
-fn lock_exclusive(journal: &Path) -> Result<File> {
-    let path = beside(journal, ".lock");
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .with_context(|| format!("open {}", path.display()))?;
-    file.lock()
-        .with_context(|| format!("lock {}", path.display()))?;
-    Ok(file)
-}
-
-/// Open `journal` for appending, its unfinished last line set aside; the caller holds the lock.
-fn open_for_append(journal: &Path, unfinished: &[u8]) -> Result<File> {
-    let file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .append(true)
-        .open(journal)
-        .with_context(|| format!("open {}", journal.display()))?;
-    if !unfinished.is_empty() {
-        set_aside(journal, &file, unfinished)?;
-    }
-    Ok(file)
+/// The journal at `path`, as state.
+fn journal(path: &Path) -> Journal {
+    Journal::state(path).on_warning(warn)
 }
 
 /// Create the directory a journal lives in.
@@ -372,18 +233,6 @@ fn create_parent(journal: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The last line of `bytes` when a write never finished it: no newline, and not a whole JSON
-/// value (maybe cut inside a character). Otherwise empty.
-fn unfinished_line(bytes: &[u8]) -> &[u8] {
-    let start = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-    let last = &bytes[start..];
-    if last.trim_ascii().is_empty() || serde_json::from_slice::<IgnoredAny>(last).is_ok() {
-        &[]
-    } else {
-        last
-    }
-}
-
 /// Append `line`, one JSON value, as a line of its own to the JSON-lines file at `path`, the way
 /// the session journal is written: under the exclusive lock on `<path>.lock`, an unfinished last
 /// line moved to `<path>.torn` first, fsynced, and the file left as it was when that fails. The
@@ -392,16 +241,8 @@ pub fn append_record(path: &Path, line: &str) -> Result<()> {
     if line.contains('\n') || serde_json::from_str::<IgnoredAny>(line).is_err() {
         bail!("a record is one JSON value on one line");
     }
-    create_parent(path)?;
-    let path = resolve(path);
-    let _lock = lock_exclusive(&path)?;
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
-    };
-    let mut file = open_for_append(&path, unfinished_line(&bytes))?;
-    append_line(&mut file, line).with_context(|| format!("append to {}", path.display()))
+    journal(path).append(line)?;
+    Ok(())
 }
 
 /// Append-only registry backed by a JSON-lines journal file.
@@ -419,8 +260,12 @@ impl SessionRegistry {
         create_parent(&path)?;
         let cards = load_cards(cards_dir)?;
         let reg = SessionRegistry { path, cards };
-        // Parse eagerly so a corrupt journal fails here, not later.
-        reg.read()?;
+        // Parse eagerly so a corrupt journal fails here, not later. What to say about an
+        // unfinished line is left to the call that reads or writes next.
+        journal(&reg.path)
+            .on_warning(|_| {})
+            .read(parse_record)?
+            .strict()?;
         Ok(reg)
     }
 
@@ -429,38 +274,9 @@ impl SessionRegistry {
         &self.path
     }
 
-    /// Take a reader's shared lock. No lock file means nothing was ever appended under one;
-    /// a reader creates no files.
-    fn lock_shared(journal: &Path) -> Result<Option<File>> {
-        let path = beside(journal, ".lock");
-        let file = match File::open(&path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e).with_context(|| format!("open {}", path.display())),
-        };
-        file.lock_shared()
-            .with_context(|| format!("lock {}", path.display()))?;
-        Ok(Some(file))
-    }
-
-    /// The journal as it is now, read under the shared lock.
-    fn read(&self) -> Result<Journal> {
-        let journal = resolve(&self.path);
-        let _lock = Self::lock_shared(&journal)?;
-        read_journal(&journal)
-    }
-
     /// Every record in file order (one per appended line).
     pub fn records(&self) -> Result<Vec<Session>> {
-        let journal = self.read()?;
-        if !journal.unfinished.is_empty() {
-            eprintln!(
-                "warning: {}: {} bytes of an unfinished last line ignored",
-                self.path.display(),
-                journal.unfinished.len()
-            );
-        }
-        Ok(journal.records)
+        Ok(journal(&self.path).read(parse_record)?.strict()?)
     }
 
     /// Latest state per id, in first-appearance (file) order.
@@ -488,12 +304,9 @@ impl SessionRegistry {
     /// append it as one JSON line and fsync, all under the journal lock. Nothing is written
     /// when validation fails.
     pub fn append(&self, session: &Session) -> Result<()> {
-        let journal = resolve(&self.path);
-        let _lock = lock_exclusive(&journal)?;
-        let Journal {
-            records,
-            unfinished,
-        } = read_journal(&journal)?;
+        let journal = journal(&self.path);
+        let mut turn = journal.lock()?;
+        let records = turn.read(parse_record)?.strict()?;
         let last = records.into_iter().rfind(|r| r.id == session.id);
         if let Some(prev) = &last {
             if prev.harness != session.harness || prev.launch_id != session.launch_id {
@@ -522,9 +335,7 @@ impl SessionRegistry {
         }
         validate(&self.cards, last.map(|p| p.state), session)?;
         let line = serde_json::to_string(session).context("serialize session")?;
-        let mut file = open_for_append(&journal, &unfinished)?;
-        append_line(&mut file, &line)
-            .with_context(|| format!("append to {}", journal.display()))?;
+        turn.append(line)?;
         Ok(())
     }
 }
