@@ -1,0 +1,139 @@
+//! A journal whose last line was not finished: by an older writer, a full disk or a power cut.
+
+use std::io;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// `caih sessions <args>` on `journal`, not yet run.
+fn sessions(journal: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_caih"));
+    cmd.arg("sessions")
+        .args(args)
+        .arg("--sessions-file")
+        .arg(journal)
+        .arg("--cards-dir")
+        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("cards"));
+    cmd
+}
+
+fn declare(journal: &Path, id: &str) -> Command {
+    sessions(
+        journal,
+        &[
+            "declare",
+            "--id",
+            id,
+            "--harness",
+            "claude",
+            "--launch",
+            "claude-local",
+            "--note",
+            "über",
+        ],
+    )
+}
+
+fn succeed(mut cmd: Command) -> Output {
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+/// The ids `list` shows, in order.
+fn listed(journal: &Path) -> Vec<String> {
+    let out = succeed(sessions(journal, &["list"]));
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| l.split(' ').next().unwrap().to_owned())
+        .collect()
+}
+
+fn read(path: &Path) -> Vec<u8> {
+    std::fs::read(path).unwrap()
+}
+
+#[test]
+fn a_whole_record_without_newline_is_kept_and_not_glued_to_the_next() {
+    let tmp = tempfile::tempdir().unwrap();
+    let journal = tmp.path().join("sessions.jsonl");
+    succeed(declare(&journal, "a"));
+    let mut bytes = read(&journal);
+    assert_eq!(bytes.pop(), Some(b'\n'));
+    std::fs::write(&journal, &bytes).unwrap();
+
+    assert_eq!(listed(&journal), ["a"]);
+    succeed(declare(&journal, "b"));
+    assert_eq!(listed(&journal), ["a", "b"]);
+    assert_eq!(read(&journal).iter().filter(|&&b| b == b'\n').count(), 2);
+}
+
+#[test]
+fn a_failed_write_leaves_the_journal_as_it_was() {
+    let tmp = tempfile::tempdir().unwrap();
+    let journal = tmp.path().join("sessions.jsonl");
+    succeed(declare(&journal, "a"));
+    let before = read(&journal);
+
+    // A file size limit 50 bytes past the journal stands in for a full disk: the next record
+    // is written in part, then the write fails.
+    let limit = before.len() as libc::rlim_t + 50;
+    let mut cmd = declare(&journal, "b");
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            let size = libc::rlimit {
+                rlim_cur: limit,
+                rlim_max: limit,
+            };
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &size) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let out = cmd.output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("append to"), "{stderr}");
+    assert_eq!(read(&journal), before);
+
+    succeed(declare(&journal, "b"));
+    assert_eq!(listed(&journal), ["a", "b"]);
+}
+
+#[test]
+fn a_half_record_is_ignored_by_readers_and_set_aside_by_the_next_writer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let journal = tmp.path().join("sessions.jsonl");
+    succeed(declare(&journal, "a"));
+    let whole = read(&journal);
+    // Cut inside the two bytes of the note's first letter.
+    let cut = whole.windows(2).position(|w| w == "ü".as_bytes()).unwrap() + 1;
+    let half = &whole[..cut];
+    let damaged = [whole.as_slice(), half].concat();
+    std::fs::write(&journal, &damaged).unwrap();
+
+    let out = succeed(sessions(&journal, &["list"]));
+    let warning = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        warning.contains("unfinished last line ignored"),
+        "{warning}"
+    );
+    assert_eq!(listed(&journal), ["a"]);
+    assert_eq!(read(&journal), damaged, "a reader changes nothing");
+
+    let out = succeed(declare(&journal, "b"));
+    let warning = String::from_utf8_lossy(&out.stderr);
+    assert!(warning.contains("sessions.jsonl.torn"), "{warning}");
+    assert_eq!(listed(&journal), ["a", "b"]);
+    let mut aside = half.to_vec();
+    aside.push(b'\n');
+    assert_eq!(read(&tmp.path().join("sessions.jsonl.torn")), aside);
+}
