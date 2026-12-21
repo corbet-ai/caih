@@ -96,12 +96,10 @@ error_kinds! {
     Unsupported => "unsupported",
 }
 
-/// Readers built before `unsupported` refuse a whole file at it, so until all of them know it a
-/// record says `harness_error` in its place. A kind read but not known is written as read.
+/// A kind read but not known is written as read.
 impl Serialize for ErrorKind {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(match self {
-            ErrorKind::Unsupported => ErrorKind::HarnessError.as_str(),
             ErrorKind::Other(name) if !name.as_str().is_empty() => name.as_str(),
             kind => kind.as_str(),
         })
@@ -347,10 +345,10 @@ mod tests {
     }
 
     #[test]
-    fn our_refusal_is_written_under_the_old_name_and_both_are_read() {
+    fn our_refusal_is_written_and_read_under_its_name() {
         let refusal = ErrorInfo::new(ErrorKind::Unsupported);
         let written = serde_json::to_string(&refusal).unwrap();
-        assert_eq!(written, r#"{"kind":"harness_error"}"#);
+        assert_eq!(written, r#"{"kind":"unsupported"}"#);
         assert_eq!(refusal.to_string(), "unsupported");
         let read: ErrorKind = serde_json::from_str(r#""unsupported""#).unwrap();
         assert_eq!(read, ErrorKind::Unsupported);

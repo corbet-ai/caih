@@ -19,9 +19,7 @@ stay readable, and a reader built before them ignores them.
 
 A kind this version does not know is read as `other`: its name is kept and
 written back, and the file is not refused. A reader built before that refuses a
-whole file at one kind it does not know. So `unsupported` is still **written** as
-`harness_error`, until every reader of a shared file has moved to this version;
-it is read under either name. `parse` does not fill `http_status` or the error's
+whole file at one kind it does not know, `unsupported` included. `parse` does not fill `http_status` or the error's
 `retry_after_secs`: a parsed retry delay is in `Parsed.retry_after_secs`.
 
 ## The servers' variables
