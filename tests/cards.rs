@@ -137,6 +137,23 @@ fn claude_declares_one_launch_for_each_confinement() {
     );
 }
 
+/// Without it the tool names in `--allowedTools` allow the file tools at any path.
+#[test]
+fn every_confined_claude_launch_is_restricted() {
+    let cards = caih::embedded_cards().unwrap();
+    let claude = cards.iter().find(|c| c.harness == "claude").unwrap();
+    let confined = claude.launches.iter().filter(|l| l.confinement.is_some());
+    for launch in confined {
+        for flag in ["--restricted", "--safe-mode", "--strict-mcp-config"] {
+            assert!(
+                launch.argv.iter().any(|a| a == flag),
+                "{}: no {flag}",
+                launch.id
+            );
+        }
+    }
+}
+
 #[test]
 fn a_confined_launch_keeps_the_permission_checks() {
     let cards = Path::new(env!("CARGO_MANIFEST_DIR")).join("cards");

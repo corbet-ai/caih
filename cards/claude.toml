@@ -36,14 +36,17 @@ brief_via = "stdin"
 output = "claude-json"
 timeout_secs = 2400
 
-# Edits in the workspace and runs git, cargo, ls and cat. The tool rules are not a sandbox:
-# git and cargo run whatever the repository makes them run, and the push rule matches the
-# command `git push` only. Whoever prepares the workspace takes away what must not be reached.
+# Edits in the workspace and runs git, cargo, ls and cat. `--restricted` is what keeps the
+# file tools in the workspace: the names in --allowedTools alone allow them at any path.
+# The tool rules are not a sandbox: git and cargo run whatever the repository makes them run,
+# accept-edits also lets touch, mkdir and rm run inside the workspace, and the push rule
+# matches `git push` only (`git -C . push` and `git -c x=y push` do push). Whoever prepares
+# the workspace removes its push address and whatever else must not be reached.
 [[launches]]
 id = "claude-workspace"
 maker = "anthropic"
 confinement = "workspace"
-argv = ["claude", "-p", "--safe-mode", "--setting-sources", "", "--strict-mcp-config", "--tools", "Read,Edit,Write,Glob,Grep,Bash", "--allowedTools", "Read,Edit,Write,Glob,Grep,Bash(git:*),Bash(cargo:*),Bash(ls:*),Bash(cat:*)", "--disallowedTools", "Bash(git push:*)", "--permission-mode", "acceptEdits", "--output-format", "json", "--model", "{model}"]
+argv = ["claude", "-p", "--safe-mode", "--restricted", "--strict-mcp-config", "--tools", "Read,Edit,Write,Glob,Grep,Bash", "--allowedTools", "Read,Edit,Write,Glob,Grep,Bash(git:*),Bash(cargo:*),Bash(ls:*),Bash(cat:*)", "--disallowedTools", "Bash(git push:*)", "--permission-mode", "acceptEdits", "--output-format", "json", "--model", "{model}"]
 brief_via = "stdin"
 output = "claude-json"
 timeout_secs = 7200

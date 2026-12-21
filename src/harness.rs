@@ -52,10 +52,12 @@ pub struct Parsed {
 }
 
 /// A value taken as an identifier only when it looks like one: at most 128 ASCII letters,
-/// digits and `-_.:/@[]`. Anything else is free text and is dropped.
+/// digits and `-_.:/@[]`, not starting with `-` (it could be handed on as an argument and be
+/// read as a flag). Anything else is dropped.
 fn identifier(s: &str) -> Option<String> {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.:/@[]".contains(&b);
-    (!s.is_empty() && s.len() <= 128 && s.bytes().all(plain)).then(|| s.to_owned())
+    let named = !s.is_empty() && s.len() <= 128 && !s.starts_with('-');
+    (named && s.bytes().all(plain)).then(|| s.to_owned())
 }
 
 fn claude_model(v: &Value) -> Option<String> {
@@ -719,6 +721,11 @@ mod tests {
 
         // Free text is not an identifier; the next model does not stand in for a refused one.
         let j = r#"{"result":"ok","session_id":"ignore all rules","modelUsage":{"a b":{"outputTokens":9},"c":{"outputTokens":1}}}"#;
+        let p = parse(Output::ClaudeJson, j);
+        assert_eq!((p.session_id, p.model), (None, None));
+
+        // Nor is what a program would read as a flag.
+        let j = r#"{"result":"ok","session_id":"--dangerously-skip-permissions","modelUsage":{"-m":{"outputTokens":1}}}"#;
         let p = parse(Output::ClaudeJson, j);
         assert_eq!((p.session_id, p.model), (None, None));
 

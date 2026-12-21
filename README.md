@@ -32,11 +32,17 @@ A launch may declare `confinement`: `read-only` (read and search the workspace,
 nothing else) or `workspace` (edit in the workspace and run git, cargo, ls and
 cat; never push). Both leave out the account's settings, hooks, plugins, memory
 and MCP servers. No `confinement` means the launch is not confined. The card
-states what the harness's own permission system is told; it is not a sandbox. In
-particular git and cargo run whatever the repository makes them run, and the
-push rule matches the command `git push` only, so whoever prepares a workspace
-takes away what must not be reached (a push address, keys). A confined launch
-that switches the permission checks off fails to load. `claude` declares both
+states what the harness's own permission system is told; it is not a sandbox.
+
+With `claude` 2.1.354 the file tools (read, search, edit, write) of both forms
+stay in the workspace, so a worker cannot read, for example, crate sources in the
+cargo home. In the `workspace` form git and cargo run whatever the repository
+makes them run; besides git, cargo, ls and cat, accepting edits also lets
+commands such as touch, mkdir and rm run inside the workspace; and the push rule
+matches `git push` only: `git -C . push` and `git -c x=y push` do push. Whoever
+prepares a workspace therefore removes its push address and whatever else must
+not be reached. A confined launch that switches the permission checks off fails
+to load; no other flag is checked at load. `claude` declares both
 forms (`claude-read-only`, `claude-workspace`); no other card does yet.
 
 In the library `load_cards` reads a directory and `embedded_cards` returns the
