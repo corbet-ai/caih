@@ -147,7 +147,10 @@ where
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| missing("is not set or is empty"))?;
             let value = value.to_str().ok_or_else(|| missing("is not text"))?;
-            needed.insert(name.clone(), value.to_owned());
+            // Every child gets a `PATH` already; the raw one would replace it, `CAI_PATH` and all.
+            if name != "PATH" {
+                needed.insert(name.clone(), value.to_owned());
+            }
         }
     }
     Ok(needed.into_iter().collect())

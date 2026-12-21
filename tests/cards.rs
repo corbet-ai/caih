@@ -206,3 +206,60 @@ fn a_confined_launch_keeps_the_permission_checks() {
     let err = load(unknown).unwrap_err();
     assert!(err.contains("unknown variant"), "{err}");
 }
+
+/// The `claude` card of this repository, its text changed by `edit`, beside a broken card.
+fn card_dir(edit: impl FnOnce(String) -> String) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/cards/claude.toml"));
+    std::fs::write(dir.path().join("claude.toml"), edit(text.unwrap())).unwrap();
+    std::fs::write(dir.path().join("broken.toml"), "not a card").unwrap();
+    dir
+}
+
+#[test]
+fn a_reader_that_starts_nothing_passes_over_an_added_field_and_names_it() {
+    let dir = card_dir(|text| {
+        let text = format!("schema = \"1.3\"\nadded = 1\n{text}");
+        text.replacen("brief_via = ", "also_added = true\nbrief_via = ", 1)
+            .replacen("[usage]", "[origin_of_nothing]\nx = 1\n\n[usage]", 1)
+    });
+    let (card, unknown) = caih::read_card(dir.path(), "claude").unwrap();
+    assert_eq!(
+        (card.harness.as_str(), card.schema.as_deref()),
+        ("claude", Some("1.3"))
+    );
+    assert_eq!(
+        unknown,
+        ["added", "launches.0.also_added", "origin_of_nothing"]
+    );
+
+    // A launcher refuses the same card.
+    std::fs::remove_file(dir.path().join("broken.toml")).unwrap();
+    let error = format!("{:#}", load_cards(dir.path()).unwrap_err());
+    assert!(error.contains("unknown field `added`"), "{error}");
+}
+
+#[test]
+fn another_major_schema_and_a_value_not_understood_are_refused_by_name() {
+    type Edit = fn(String) -> String;
+    let cases: [(Edit, &str); 4] = [
+        (|t| format!("schema = \"2.0\"\n{t}"), "card schema \"2.0\""),
+        (|t| format!("schema = \"0.9\"\n{t}"), "card schema \"0.9\""),
+        (|t| format!("schema = 1\n{t}"), "card schema 1 is not"),
+        (
+            |t| t.replacen("brief_via = \"stdin\"", "brief_via = \"carrier-pigeon\"", 1),
+            "carrier-pigeon",
+        ),
+    ];
+    for (edit, needle) in cases {
+        let dir = card_dir(edit);
+        let error = format!("{:#}", caih::read_card(dir.path(), "claude").unwrap_err());
+        assert!(error.contains(needle), "{needle}: {error}");
+        std::fs::remove_file(dir.path().join("broken.toml")).unwrap();
+        let strict = format!("{:#}", load_cards(dir.path()).unwrap_err());
+        assert!(strict.contains(needle), "{needle}: {strict}");
+    }
+    let dir = card_dir(|t| t);
+    assert!(caih::read_card(dir.path(), "../claude").is_err());
+    assert!(caih::read_card(dir.path(), "nobody").is_err());
+}

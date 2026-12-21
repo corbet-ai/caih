@@ -10,7 +10,7 @@ pub mod sessions;
 pub use cards::{
     BriefViaCard, CardLaunch, CardOrigin, CardOutput, Confinement, HarnessCard, RemoteTransport,
     SandboxProfile, card_launcher, default_launcher_config, embedded_cards, load_cards,
-    load_launcher_dirs, missing_launchers, resolve_launcher, validate_card,
+    load_launcher_dirs, missing_launchers, read_card, resolve_launcher, validate_card,
 };
 pub use error::{ErrorInfo, ErrorKind};
 pub use harness::{Output, Parsed};

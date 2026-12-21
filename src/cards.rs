@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 const ALLOWED_ORIGINS: &[&str] = &["read", "unverified"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CardOutput {
     pub flag: String,
     pub final_text: String,
@@ -26,7 +25,6 @@ pub struct CardOutput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CardOrigin {
     pub binary: String,
     pub version: String,
@@ -80,7 +78,6 @@ pub enum SandboxProfile {
 /// the verdict back, remove. Tested with a stub transport; never executed against a live host
 /// in tests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RemoteTransport {
     /// Remote host alias as supplied by the operator (never journaled).
     pub host: String,
@@ -103,7 +100,6 @@ pub struct RemoteTransport {
 
 /// One executable launch shape bound to a harness card.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CardLaunch {
     pub id: String,
     pub argv: Vec<String>,
@@ -135,8 +131,11 @@ fn default_timeout() -> u64 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct HarnessCard {
+    /// The card's schema, `major.minor`; absent means `1.0`. A field added to cards is a
+    /// smaller step (minor), a changed meaning a larger one (major), which is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
     pub harness: String,
     pub binary: String,
     pub version: String,
@@ -210,6 +209,59 @@ fn check_origin(card: &str, field: &str, val: &str) -> Result<()> {
     Ok(())
 }
 
+/// The major card schema this version reads.
+const SCHEMA_MAJOR: u64 = 1;
+
+/// One card's text as the card and the paths of the fields this version does not know.
+fn parse_card(text: &str) -> Result<(HarnessCard, Vec<String>)> {
+    // The schema first: under another major, nothing else need mean what it says.
+    let table: toml::Table = toml::from_str(text)?;
+    if let Some(schema) = table.get("schema") {
+        let version = schema.as_str().and_then(|s| {
+            let (major, minor) = s.split_once('.')?;
+            minor.parse::<u64>().ok()?;
+            major.parse::<u64>().ok()
+        });
+        match version {
+            Some(SCHEMA_MAJOR) => {}
+            Some(_) => bail!("card schema {schema} is not one this version reads (1.x)"),
+            None => bail!("card schema {schema} is not \"major.minor\""),
+        }
+    }
+    let mut unknown = Vec::new();
+    let card = serde_ignored::deserialize(toml::Deserializer::parse(text)?, |path| {
+        // `?` marks an optional value on the way, which is not part of the field's name.
+        unknown.push(path.to_string().replace("?.", ""));
+    })?;
+    Ok((card, unknown))
+}
+
+/// What a launch is started from: every field is one this version knows.
+fn parse_card_strictly(text: &str) -> Result<HarnessCard> {
+    let (card, unknown) = parse_card(text)?;
+    if let Some(field) = unknown.first() {
+        bail!("unknown field `{field}`");
+    }
+    Ok(card)
+}
+
+/// One card for a reader that starts nothing: only `<dir>/<harness>.toml` is read, so no other
+/// card can stop it, and a field added to cards since is passed over and named in the second
+/// value (`launches.0.new_field`). A card of another major schema, and a value this version
+/// cannot understand, are refused. A launcher uses [`load_cards`], which refuses every unknown
+/// field.
+pub fn read_card(dir: &Path, harness: &str) -> Result<(HarnessCard, Vec<String>)> {
+    if harness.is_empty() || harness.starts_with('.') || harness.contains('/') {
+        bail!("not a harness name: {harness:?}");
+    }
+    let path = dir.join(format!("{harness}.toml"));
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    let (card, unknown) = parse_card(&text).with_context(|| format!("parse {}", path.display()))?;
+    validate_card(&card, Some(harness))?;
+    Ok((card, unknown))
+}
+
 /// The cards of this repository (`cards/*.toml`), compiled in: name and text.
 const EMBEDDED_CARDS: &[(&str, &str)] = &[
     ("agy", include_str!("../cards/agy.toml")),
@@ -229,8 +281,8 @@ const EMBEDDED_CARDS: &[(&str, &str)] = &[
 pub fn embedded_cards() -> Result<Vec<HarnessCard>> {
     let mut cards = Vec::with_capacity(EMBEDDED_CARDS.len());
     for (stem, text) in EMBEDDED_CARDS {
-        let card: HarnessCard =
-            toml::from_str(text).with_context(|| format!("parse built-in card {stem}"))?;
+        let card =
+            parse_card_strictly(text).with_context(|| format!("parse built-in card {stem}"))?;
         validate_card(&card, Some(stem))?;
         cards.push(card);
     }
@@ -258,8 +310,8 @@ pub fn load_cards(dir: &Path) -> Result<Vec<HarnessCard>> {
             .context("harness card file stem")?;
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("cannot read {}", path.display()))?;
-        let card: HarnessCard =
-            toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+        let card =
+            parse_card_strictly(&text).with_context(|| format!("parse {}", path.display()))?;
         validate_card(&card, Some(stem))?;
         if !seen_ids.insert(card.harness.clone()) {
             bail!("duplicate harness card id {:?}", card.harness);

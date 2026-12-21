@@ -124,6 +124,21 @@ gives the session id and the model (of several, the one with the most output
 tokens), `opencode-json` the session id, `agy-json` and `text` neither. A value
 that does not look like an identifier is dropped.
 
+## Card schema
+
+A card may name its schema, `schema = "major.minor"`; absent means `1.0`. A field
+added to cards raises the minor number, a changed meaning the major one.
+
+- A launcher (`load_cards`, `embedded_cards`) refuses every field it does not
+  know.
+- A reader that starts nothing uses `read_card(dir, harness)`: it reads that one
+  file, so another card cannot stop it, passes over added fields and returns
+  their full paths, one for each.
+- Both refuse another major number, and a value they cannot understand.
+
+The cards of this repository name no schema yet: a `caih` from before this reads
+`schema` as an unknown field and refuses the card directory.
+
 ## Sessions
 
 A session records which declared launch a worker used and how far it got. It is

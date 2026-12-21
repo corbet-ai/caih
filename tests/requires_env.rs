@@ -91,6 +91,14 @@ fn the_child_gets_what_is_named_and_nothing_else_and_no_value_is_printed() {
     assert!(!said.contains(MARKER), "{said}");
 }
 
+#[test]
+fn path_is_checked_and_left_to_the_minimal_environment() {
+    let requires = requires("search", &["PATH"]);
+    let set = parent(&[("PATH", "/nowhere")]);
+    assert_eq!(required_env(&requires, &[], set).unwrap(), []);
+    assert!(required_env(&requires, &[], parent(&[])).is_err());
+}
+
 /// `std::env::vars` would panic here and print the value.
 #[test]
 fn a_variable_that_is_not_text_does_not_stop_a_run() {
