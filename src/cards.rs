@@ -48,7 +48,6 @@ pub struct CardOrigin {
 pub enum BriefViaCard {
     Stdin,
     FileArg,
-    Arg,
 }
 
 /// How a remote harness stages the repository under review on the other machine, as data.

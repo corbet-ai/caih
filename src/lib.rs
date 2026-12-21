@@ -1,4 +1,4 @@
-//! `cai-h`: harnesses, safe subprocess execution, structured error classification, and output
+//! `caih`: harnesses, safe subprocess execution, structured error classification, and output
 //! parsing.
 
 pub mod cards;

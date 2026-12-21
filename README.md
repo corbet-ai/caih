@@ -1,7 +1,7 @@
 # caih: Harnesses
 
 Letter `h` of `corbet-ai`: harnesses and sessions. This repository holds the
-`cai-h` crate and the `caih` binary: harness cards (`cards/*.toml`), safe
+`caih` crate and the `caih` binary: harness cards (`cards/*.toml`), safe
 subprocess execution, structured error classification, strict output parsing,
 and a session registry over the harness cards.
 
@@ -24,7 +24,8 @@ caih sessions set-state --id ID --state STATE [--sessions-file FILE] [--cards-di
 
 `cards` prints a table (`harness  binary  model_flag  quota_reading`, one line
 per card). `--json` emits the card array as JSON (the same shape `load_cards`
-returns). `validate` loads and validates the cards and prints `ok: N cards`.
+returns). A launch's `brief_via` is `stdin` or `file-arg`: the text of a brief
+never appears in the arguments, and any other value fails to load. `validate` loads and validates the cards and prints `ok: N cards`.
 
 Cards directory resolution: `--cards-dir`, then `$CAIH_CARDS_DIR`, then
 `./cards`. Exit codes: `0` success, `2` usage error, `1` load/validation

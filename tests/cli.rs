@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use cai_h::{HarnessCard, load_cards};
+use caih::{HarnessCard, load_cards};
 
 fn bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_caih"))

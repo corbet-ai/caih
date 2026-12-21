@@ -2,8 +2,8 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use cai_h::load_cards;
-use cai_h::sessions::{Session, SessionRegistry, SessionState, now_rfc3339, validate_note};
+use caih::load_cards;
+use caih::sessions::{Session, SessionRegistry, SessionState, now_rfc3339, validate_note};
 
 fn main() -> ExitCode {
     match run() {

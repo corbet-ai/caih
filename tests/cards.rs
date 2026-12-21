@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use cai_h::{HarnessCard, load_cards};
+use caih::{HarnessCard, load_cards};
 
 #[test]
 fn repo_harness_cards_parse_and_have_unique_ids() {
@@ -94,4 +94,19 @@ headless_run = "unverified"
     .unwrap();
     let err = load_cards(dir.path()).unwrap_err();
     assert!(err.to_string().contains("filename stem"), "{err}");
+}
+
+#[test]
+fn harness_card_rejects_a_brief_passed_in_argv() {
+    let cards = Path::new(env!("CARGO_MANIFEST_DIR")).join("cards");
+    let good = std::fs::read_to_string(cards.join("claude.toml")).unwrap();
+    assert!(good.contains(r#"brief_via = "stdin""#));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("claude.toml"),
+        good.replace(r#"brief_via = "stdin""#, r#"brief_via = "arg""#),
+    )
+    .unwrap();
+    let err = load_cards(dir.path()).unwrap_err();
+    assert!(format!("{err:#}").contains("unknown variant"), "{err:#}");
 }

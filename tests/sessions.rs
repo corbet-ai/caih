@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use cai_h::sessions::{Session, SessionRegistry, SessionState, now_rfc3339, validate_note};
-use cai_h::{HarnessCard, load_cards};
+use caih::sessions::{Session, SessionRegistry, SessionState, now_rfc3339, validate_note};
+use caih::{HarnessCard, load_cards};
 
 const T0: &str = "2026-12-21T10:00:00Z";
 const T1: &str = "2026-12-21T10:05:00Z";
