@@ -6,8 +6,9 @@
 //! session must exist on a loaded card, so the registry validates against the same cards the
 //! rest of the crate uses.
 //!
-//! The journal is one JSON object per line, appended and fsynced. Single-writer by design:
-//! concurrent writers are out of scope (see README).
+//! The journal is one JSON object per line, appended and fsynced. Writers hold an exclusive
+//! lock on `<journal>.lock` from the check of the last state to the fsync, so concurrent
+//! writers are serialized; readers hold it shared and never see half a line.
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -232,8 +233,49 @@ impl SessionRegistry {
         &self.path
     }
 
+    /// The lock file beside the journal. It holds no data.
+    fn lock_path(&self) -> PathBuf {
+        let mut name = self.path.clone().into_os_string();
+        name.push(".lock");
+        name.into()
+    }
+
+    /// Take the writers' exclusive lock; dropping the returned file releases it.
+    fn lock_exclusive(&self) -> Result<File> {
+        let path = self.lock_path();
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("open {}", path.display()))?;
+        file.lock()
+            .with_context(|| format!("lock {}", path.display()))?;
+        Ok(file)
+    }
+
+    /// Take a reader's shared lock. No lock file means nothing was ever appended under one;
+    /// a reader creates no files.
+    fn lock_shared(&self) -> Result<Option<File>> {
+        let path = self.lock_path();
+        let file = match File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("open {}", path.display())),
+        };
+        file.lock_shared()
+            .with_context(|| format!("lock {}", path.display()))?;
+        Ok(Some(file))
+    }
+
     /// Every record in file order (one per appended line).
     pub fn records(&self) -> Result<Vec<Session>> {
+        let _lock = self.lock_shared()?;
+        self.read_records()
+    }
+
+    /// The journal as it is now; the caller holds a lock.
+    fn read_records(&self) -> Result<Vec<Session>> {
         let file = match File::open(&self.path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -281,9 +323,14 @@ impl SessionRegistry {
     }
 
     /// Validate `session` against the cards and the last recorded state for its id, then
-    /// append it as one JSON line and fsync. Nothing is written when validation fails.
+    /// append it as one JSON line and fsync, all under the journal lock. Nothing is written
+    /// when validation fails.
     pub fn append(&self, session: &Session) -> Result<()> {
-        let last = self.records()?.into_iter().rfind(|r| r.id == session.id);
+        let _lock = self.lock_exclusive()?;
+        let last = self
+            .read_records()?
+            .into_iter()
+            .rfind(|r| r.id == session.id);
         if let Some(prev) = &last {
             if prev.harness != session.harness || prev.launch_id != session.launch_id {
                 bail!(
@@ -300,14 +347,14 @@ impl SessionRegistry {
             }
         }
         validate(&self.cards, last.map(|p| p.state), session)?;
-        let line = serde_json::to_string(session).context("serialize session")?;
+        let mut line = serde_json::to_string(session).context("serialize session")?;
+        line.push('\n');
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.path)
             .with_context(|| format!("open {}", self.path.display()))?;
         file.write_all(line.as_bytes())
-            .and_then(|()| file.write_all(b"\n"))
             .and_then(|()| file.sync_all())
             .with_context(|| format!("append to {}", self.path.display()))?;
         Ok(())

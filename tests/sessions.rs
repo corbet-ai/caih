@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 
 use caih::sessions::{Session, SessionRegistry, SessionState, now_rfc3339, validate_note};
 use caih::{HarnessCard, load_cards};
@@ -393,4 +394,74 @@ fn cli_usage_errors_exit_two() {
             .expect("run");
         assert_eq!(out.status.code(), Some(2), "{args:?}");
     }
+}
+
+/// Hold the journal's lock as another writer would, start `work`, and require that it does not
+/// finish until the lock is released.
+fn assert_waits_for_the_lock(dir: &tempfile::TempDir, work: impl FnOnce() + Send + 'static) {
+    let lock =
+        std::fs::File::create(dir.path().join("nested").join("sessions.jsonl.lock")).unwrap();
+    lock.lock().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        work();
+        tx.send(()).unwrap();
+    });
+    assert!(
+        rx.recv_timeout(Duration::from_millis(500)).is_err(),
+        "did not wait for the journal lock"
+    );
+    lock.unlock().unwrap();
+    rx.recv_timeout(Duration::from_secs(30))
+        .expect("never got the released lock");
+    worker.join().unwrap();
+}
+
+#[test]
+fn append_and_read_wait_for_the_journal_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let reg = registry(&tmp);
+    let (harness, launch) = real_pairs(1).remove(0);
+    let first = session("s", &harness, &launch, SessionState::Declared, T0);
+
+    let writer = reg.clone();
+    assert_waits_for_the_lock(&tmp, move || writer.append(&first).unwrap());
+    assert_eq!(journal_lines(&tmp), 1);
+
+    assert_waits_for_the_lock(&tmp, move || assert_eq!(reg.records().unwrap().len(), 1));
+}
+
+#[test]
+fn concurrent_writers_record_one_declaration_per_id() {
+    const WRITERS: usize = 8;
+    const IDS: usize = 10;
+    let tmp = tempfile::tempdir().unwrap();
+    let reg = registry(&tmp);
+    let (harness, launch) = real_pairs(1).remove(0);
+    for id in 0..IDS {
+        let s = session(
+            &format!("s{id}"),
+            &harness,
+            &launch,
+            SessionState::Declared,
+            T0,
+        );
+        let barrier = std::sync::Barrier::new(WRITERS);
+        let accepted = std::thread::scope(|scope| {
+            let writers: Vec<_> = (0..WRITERS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        reg.append(&s).is_ok()
+                    })
+                })
+                .collect();
+            writers
+                .into_iter()
+                .filter_map(|w| w.join().unwrap().then_some(()))
+                .count()
+        });
+        assert_eq!(accepted, 1, "s{id} was declared more than once");
+    }
+    assert_eq!(journal_lines(&tmp), IDS);
 }

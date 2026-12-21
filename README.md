@@ -53,15 +53,17 @@ finished, failed, timed-out, interrupted   (terminal: accept nothing)
 An illegal transition is a typed error; the journal is never silently rewritten.
 
 The journal is a single appended JSON-lines file (one object per line, fsynced).
+Several processes may write it: each append holds an exclusive lock on
+`<journal>.lock` (an empty file beside the journal, which stays there) from the
+check of the last state to the fsync, and reads hold it shared.
 `list` shows the latest state per id in file order; `declare` appends a new
 `declared` record; `set-state` appends the next state when the transition is
 legal. File resolution: `--sessions-file`, then `$CAIH_SESSIONS_FILE`, then
 `./sessions.jsonl`. Cards resolve as above (`--cards-dir`, `$CAIH_CARDS_DIR`,
 `./cards`).
 
-Non-goals: no session herding, no terminal multiplexer or placement, no
-process control, and no concurrent multi-writer support. The journal is
-single-writer by design.
+Non-goals: no session herding, no terminal multiplexer or placement, and no
+process control.
 
 ## Release
 
