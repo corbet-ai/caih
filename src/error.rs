@@ -1,5 +1,6 @@
-//! Structured error classification: fixed enum kinds plus optional exit code or unparsable byte
-//! length. Never carries free text from a harness, observer, or model.
+//! Structured error classification: fixed enum kinds plus optional numbers (exit code, unparsable
+//! byte length, HTTP status, retry delay). Never carries free text from a harness, observer, or
+//! model.
 
 use std::fmt;
 
@@ -32,6 +33,8 @@ pub enum ErrorKind {
     ObserverGroupMissing,
     ObserverProviderError,
     ObserverRefreshFailed,
+    /// We refused to send it: the provider never saw it, so it is no failure of theirs.
+    Unsupported,
 }
 
 impl ErrorKind {
@@ -58,6 +61,7 @@ impl ErrorKind {
             ErrorKind::ObserverGroupMissing => "observer_group_missing",
             ErrorKind::ObserverProviderError => "observer_provider_error",
             ErrorKind::ObserverRefreshFailed => "observer_refresh_failed",
+            ErrorKind::Unsupported => "unsupported",
         }
     }
 
@@ -87,8 +91,8 @@ impl fmt::Display for ErrorKind {
     }
 }
 
-/// Structured error record: enum kind plus optional process exit code or unparsable byte length.
-/// Contains no string fields by construction.
+/// Structured error record: enum kind plus optional numbers. Contains no string fields by
+/// construction. Every field beside `kind` may be absent, so older records stay readable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorInfo {
     pub kind: ErrorKind,
@@ -96,6 +100,12 @@ pub struct ErrorInfo {
     pub exit_code: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<usize>,
+    /// HTTP status of the answer, where there was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+    /// Seconds to wait before trying again, where that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
 }
 
 impl ErrorInfo {
@@ -104,6 +114,8 @@ impl ErrorInfo {
             kind,
             exit_code: None,
             length: None,
+            http_status: None,
+            retry_after_secs: None,
         }
     }
 
@@ -112,6 +124,8 @@ impl ErrorInfo {
             kind,
             exit_code,
             length: None,
+            http_status: None,
+            retry_after_secs: None,
         }
     }
 
@@ -120,6 +134,8 @@ impl ErrorInfo {
             kind: ErrorKind::Unparsable,
             exit_code: None,
             length: Some(length),
+            http_status: None,
+            retry_after_secs: None,
         }
     }
 }
@@ -132,6 +148,12 @@ impl fmt::Display for ErrorInfo {
         }
         if let Some(len) = self.length {
             write!(f, " (len={len})")?;
+        }
+        if let Some(status) = self.http_status {
+            write!(f, " (http {status})")?;
+        }
+        if let Some(secs) = self.retry_after_secs {
+            write!(f, " (retry after {secs}s)")?;
         }
         Ok(())
     }
@@ -268,6 +290,39 @@ mod tests {
             serde_json::json!({"kind": "unparsable", "length": 42})
         );
         assert_eq!(e.to_string(), "unparsable (len=42)");
+    }
+
+    #[test]
+    fn a_refusal_of_ours_and_the_wait_are_recorded_and_old_records_still_read() {
+        let old: ErrorInfo =
+            serde_json::from_str(r#"{"kind":"rate_limit","exit_code":1}"#).unwrap();
+        assert_eq!(
+            old,
+            ErrorInfo::with_exit_code(ErrorKind::RateLimit, Some(1))
+        );
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"kind":"rate_limit","exit_code":1}"#
+        );
+
+        let mut new = ErrorInfo::new(ErrorKind::RateLimit);
+        new.http_status = Some(429);
+        new.retry_after_secs = Some(30);
+        let line = serde_json::to_string(&new).unwrap();
+        assert_eq!(
+            line,
+            r#"{"kind":"rate_limit","http_status":429,"retry_after_secs":30}"#
+        );
+        assert_eq!(serde_json::from_str::<ErrorInfo>(&line).unwrap(), new);
+        assert_eq!(new.to_string(), "rate_limit (http 429) (retry after 30s)");
+
+        let ours = ErrorInfo::new(ErrorKind::Unsupported);
+        assert_eq!(
+            serde_json::to_string(&ours).unwrap(),
+            r#"{"kind":"unsupported"}"#
+        );
+        assert_eq!(ours.kind.as_str(), "unsupported");
+        assert!(!ours.kind.is_exhaustion() && !ours.kind.is_specific());
     }
 
     #[test]

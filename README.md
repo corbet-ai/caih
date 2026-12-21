@@ -9,6 +9,16 @@ The crate is consumed by `corbet-ai/cai`. That repository's own `h/` copy is
 deleted by slice 04 once a release exists; until then the two copies coexist
 deliberately.
 
+## Errors
+
+`ErrorInfo` is a fixed `kind` with optional numbers: `exit_code`, `length` (of
+output that could not be parsed), `http_status` and `retry_after_secs`. It holds
+no text. The kind `unsupported` means we refused to send the request and the
+provider never saw it. The new fields are absent from older records, which stay
+readable; a reader built before them ignores them but does not know
+`unsupported`. `parse` does not fill `http_status` or the error's
+`retry_after_secs`: a parsed retry delay is in `Parsed.retry_after_secs`.
+
 ## Binary
 
 `caih` is a thin inspector over the library (it never executes a harness).
