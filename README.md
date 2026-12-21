@@ -30,20 +30,39 @@ appears in the arguments, and any other value fails to load.
 
 A launch may declare `confinement`: `read-only` (read and search the workspace,
 nothing else) or `workspace` (edit in the workspace and run git, cargo, ls and
-cat; never push). Both leave out the account's settings, hooks, plugins, memory
-and MCP servers. No `confinement` means the launch is not confined. The card
-states what the harness's own permission system is told; it is not a sandbox.
+cat). Both leave out the account's settings, hooks, plugins, memory and MCP
+servers. No `confinement` means the launch is not confined. `claude` declares
+both forms (`claude-read-only`, `claude-workspace`); no other card does yet. A
+confined launch that switches the permission checks off fails to load; no other
+flag is checked at load.
 
-With `claude` 2.1.354 the file tools (read, search, edit, write) of both forms
-stay in the workspace, so a worker cannot read, for example, crate sources in the
-cargo home. In the `workspace` form git and cargo run whatever the repository
-makes them run; besides git, cargo, ls and cat, accepting edits also lets
-commands such as touch, mkdir and rm run inside the workspace; and the push rule
-matches `git push` only: `git -C . push` and `git -c x=y push` do push. Whoever
-prepares a workspace therefore removes its push address and whatever else must
-not be reached. A confined launch that switches the permission checks off fails
-to load; no other flag is checked at load. `claude` declares both
-forms (`claude-read-only`, `claude-workspace`); no other card does yet.
+What holds, tried with `claude` 2.1.354 by `tests/confinement.rs`:
+
+- The file tools (read, search, edit, write) of both forms neither read nor
+  write outside the workspace, also through a symlink.
+- `read-only` has no shell.
+- In `workspace` a shell command that itself names a place outside (cat, ls,
+  touch, cp, a redirection, a `git diff` path) is refused.
+
+What does **not** hold: `workspace` is not a sandbox. git and cargo run any
+command they are told to (`git -c alias.x='!command' x`, a build script or test
+of the repository), and that command reads and writes whatever the account can,
+and reaches the network. The push rule matches `git push` only (`git -C . push`
+pushes). Do not give this launch work that must be held in the workspace unless
+something outside the harness holds it there. Besides git, cargo, ls and cat,
+accepting edits also lets touch, mkdir and rm run inside the workspace.
+
+Whoever prepares a workspace for it:
+
+- removes the push address of the clone, and every credential in reach;
+- puts the crate sources inside: `CARGO_HOME=<workspace>/.cargo-home`, filled
+  with `cargo fetch --locked` and listed in `.git/info/exclude`. The harness's
+  file tools cannot read the account's cargo home, and it is not opened.
+
+`tests/confinement.rs` asks no model: a stand-in for the API on the same machine
+orders the calls. Without a `claude` program it prints `SKIPPED` and passes;
+with `CAIH_REQUIRE_CLAUDE=1` that is a failure. `CAIH_CLAUDE_BIN` names the
+program.
 
 In the library `load_cards` reads a directory and `embedded_cards` returns the
 cards of this repository, compiled in.

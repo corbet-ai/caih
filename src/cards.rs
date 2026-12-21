@@ -50,15 +50,17 @@ pub enum BriefViaCard {
     FileArg,
 }
 
-/// What a confined launch lets the worker do. It states what the launch's flags tell the
-/// harness's own permission system; it is not a sandbox. Both forms leave out the account's
-/// settings, hooks, plugins, memory and MCP servers.
+/// What a confined launch lets the worker do. Both forms keep the harness's file tools in the
+/// workspace and leave out the account's settings, hooks, plugins, memory and MCP servers.
+/// Neither is a sandbox around the programs a worker starts (see [`Confinement::Workspace`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Confinement {
     /// Read and search the workspace, nothing else.
     ReadOnly,
-    /// Edit in the workspace and run git, cargo, ls and cat; never push.
+    /// Edit in the workspace and run git, cargo, ls and cat. git and cargo run whatever they
+    /// are told to (`git -c alias.x='!command' x`, a build script), anywhere the account can
+    /// reach: whoever starts the worker must not count on this launch to hold it there.
     Workspace,
 }
 

@@ -38,10 +38,9 @@ timeout_secs = 2400
 
 # Edits in the workspace and runs git, cargo, ls and cat. `--restricted` is what keeps the
 # file tools in the workspace: the names in --allowedTools alone allow them at any path.
-# The tool rules are not a sandbox: git and cargo run whatever the repository makes them run,
-# accept-edits also lets touch, mkdir and rm run inside the workspace, and the push rule
-# matches `git push` only (`git -C . push` and `git -c x=y push` do push). Whoever prepares
-# the workspace removes its push address and whatever else must not be reached.
+# NOT a sandbox: git and cargo run any command they are told to (`git -c alias.x='!cmd' x`, a
+# build script), inside or outside the workspace, and the push rule matches `git push` only.
+# Whoever prepares the workspace removes its push address and puts the crate sources in it.
 [[launches]]
 id = "claude-workspace"
 maker = "anthropic"
