@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # The files of a caih release, made by the release run (`cidr release build`; the tests ran on the commit):
+#   caih-<version>.crate   the library's package, as `cargo package` writes it (it builds the unpacked package to check it)
 #   caih   one static x86_64 Linux binary (musl, linked by the toolchain's own rust-lld), named
 #          caih-v<version>-x86_64-unknown-linux-musl.
 # The version and the output directory come from the release run; promotion adds SHA256SUMS.
@@ -49,3 +50,6 @@ install -m 0755 "$CARGO_TARGET_DIR/$target/release/caih" "$out"
 file -b "$out" | grep -q 'static' || { echo "$out is not statically linked: $(file -b "$out")" >&2; exit 1; }
 if grep -a -q -E "$work|$cargo_home|$sysroot" "$out"; then echo "a build path is left in $out" >&2; exit 1; fi
 env -i "$out" --help >/dev/null || { echo "$out does not start" >&2; exit 1; }
+
+cargo package --locked
+install -m 0644 "$CARGO_TARGET_DIR/package/caih-$CIDR_RELEASE_VERSION.crate" "$CIDR_RELEASE_DIR/"

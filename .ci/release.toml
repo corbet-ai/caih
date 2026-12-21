@@ -1,11 +1,15 @@
 schema = 1
 
+# One program, the repository: the library's package for crates.io, which its users' packages need there, and the `caih`
+# binary attached to the forge release. The package file is what `cargo package` writes: cidr uploads it as it is.
 [[program]]
 name = "caih"
-kind = "binary"
+kind = "library"
+product = true
 version = "Cargo.toml"
-platforms = ["linux-x86_64"]
 build = ["ccid", "check", "--repo", ".", "--check", "release-build"]
-
-[program.artifacts]
-linux-x86_64 = ["caih-v{version}-x86_64-unknown-linux-musl"]
+channels = ["crates"]
+packages = [
+  { name = "caih", registry = "crates", file = "caih-{version}.crate" },
+  { registry = "forge", file = "caih-v{version}-x86_64-unknown-linux-musl" },
+]

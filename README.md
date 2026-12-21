@@ -152,9 +152,11 @@ process control.
 
 ## Release
 
-`.ci/release.toml` declares the `caih` binary release (Linux x86_64, musl).
-`.ci/release-build.sh` builds the static release artifact; it is run by the
-`cidr` release flow (never by hand for a real release cut).
+`.ci/release.toml` declares one release, `caih-v<version>`: the library's package
+for crates.io, which users of the library need to be packaged themselves, and the
+`caih` binary (Linux x86_64, static musl) attached to the forge release.
+`.ci/release-build.sh` builds both files; it is run by the `cidr` release flow
+(never by hand for a real release cut).
 
 ## Checks
 
