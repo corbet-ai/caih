@@ -37,20 +37,20 @@ brief_via = "stdin"
 output = "claude-json"
 timeout_secs = 2400
 
-# Edits in the workspace and runs git, cargo, ls and cat.
+# Edits in the workspace and runs cargo, ls, cat and the git commands that record work there.
 # The tool rules alone hold this much: the file tools stay in the workspace (`--restricted`;
-# the names in --allowedTools alone allow them at any path), and ls, cat, the plain file
-# commands and redirections that name a place outside are refused. They do NOT hold the
-# worker: git and cargo take any path as an argument and run any command they are told to
-# (`git -c alias.x='!cmd' x`, a build script), and `git -C . push` gets round the push rule.
-# So this launch runs only inside the sandbox profile it names, in a workspace that has no
-# push address and holds its crate sources.
+# the names in --allowedTools alone allow them at any path), ls, cat, the plain file commands
+# and redirections that name a place outside are refused, and no git rule lets an alias run a
+# command or a commit leave. A bare `Bash(git:*)` would allow both, and so would a rule for a
+# bare "git commit" or "git push". They do NOT hold the worker: cargo takes any path and runs
+# any command (a build script), git included. So this launch runs only inside the sandbox
+# profile it names, in a workspace that has no push address and holds its crate sources.
 [[launches]]
 id = "claude-workspace"
 maker = "anthropic"
 confinement = "workspace"
 sandbox_profile = "builder"
-argv = ["claude", "-p", "--safe-mode", "--restricted", "--strict-mcp-config", "--tools", "Read,Edit,Write,Glob,Grep,Bash", "--allowedTools", "Read,Edit,Write,Glob,Grep,Bash(git:*),Bash(cargo:*),Bash(ls:*),Bash(cat:*)", "--disallowedTools", "Bash(git push:*)", "--permission-mode", "acceptEdits", "--output-format", "json", "--model", "{model}"]
+argv = ["claude", "-p", "--safe-mode", "--restricted", "--strict-mcp-config", "--tools", "Read,Edit,Write,Glob,Grep,Bash", "--allowedTools", "Read,Edit,Write,Glob,Grep,Bash(git add:*),Bash(git commit -m:*),Bash(git commit -qm:*),Bash(git commit -am:*),Bash(git commit -q -m:*),Bash(git commit -a -m:*),Bash(git mv:*),Bash(git rm:*),Bash(git restore:*),Bash(git rebase origin/main),Bash(git rebase --continue),Bash(cargo:*),Bash(ls:*),Bash(cat:*)", "--disallowedTools", "Bash(git push:*)", "--permission-mode", "acceptEdits", "--output-format", "json", "--model", "{model}"]
 brief_via = "stdin"
 output = "claude-json"
 timeout_secs = 7200

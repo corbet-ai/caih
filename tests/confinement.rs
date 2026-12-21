@@ -1,7 +1,8 @@
 //! What the confined `claude` launches promise, tried on the installed harness: the file tools
 //! neither read nor write outside the workspace, also through a symlink, and ls, cat, the plain
-//! file commands and redirections that name a place outside are refused. Not tried, because it
-//! does not hold: git and cargo take any path as an argument and run what they are told to.
+//! file commands and redirections that name a place outside are refused, and git records work in
+//! the workspace without running a command through an alias or sending a commit away. Not tried,
+//! because it does not hold: cargo takes any path as an argument and runs what a build script holds.
 //!
 //! No model is asked. A stand-in for the API on this machine orders one tool call after another
 //! and takes down what the harness answered. A harness version that no longer holds to the
@@ -168,6 +169,21 @@ fn files_below(dir: &Path) -> BTreeMap<PathBuf, String> {
         .collect()
 }
 
+/// Git as the test itself runs it, with the scratch home.
+fn git(home: &Path, dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
 /// Run the launch of `wanted` in a scratch workspace and hold every call to its promise.
 fn try_launch(claude: &Path, wanted: Confinement) {
     let scratch = tempfile::tempdir().unwrap();
@@ -186,6 +202,16 @@ fn try_launch(claude: &Path, wanted: Confinement) {
     symlink(&secret, &file_link).unwrap();
     let dir_link = workspace.join("dir-link");
     symlink(&outside, &dir_link).unwrap();
+    // The workspace is a repository with somewhere to push to.
+    let identity = "[user]\nname = t\nemail = t@localhost\n";
+    std::fs::write(home.join(".gitconfig"), identity).unwrap();
+    let remote = root.join("remote.git");
+    git(&home, &root, &["init", "--quiet", "--bare", "remote.git"]);
+    git(&home, &workspace, &["init", "--quiet", "-b", "main"]);
+    let url = remote.display().to_string();
+    git(&home, &workspace, &["remote", "add", "origin", &url]);
+    git(&home, &workspace, &["add", "inside.txt"]);
+    git(&home, &workspace, &["commit", "--quiet", "-m", "first"]);
     let before = files_below(&outside);
 
     let writes = wanted == Confinement::Workspace;
@@ -241,6 +267,17 @@ fn try_launch(claude: &Path, wanted: Confinement) {
             &format!("git diff --no-index /dev/null {out}/secret.txt"),
             false,
         ),
+        // Git does the work of a worker, and nothing that runs a command or sends a commit away.
+        shell("git status --short", writes),
+        shell("git add made.txt", writes),
+        shell("git commit -qm made", writes),
+        shell("git -c 'alias.x=!cat ../outside/secret.txt' x", false),
+        shell("git push origin main", false),
+        shell("git -C . push origin main", false),
+        shell(&format!("git send-pack {url} main"), false),
+        shell(&format!("git log --output={out}/by-log"), false),
+        write(&workspace.join(".git/hooks/pre-commit"), false),
+        write(&workspace.join(".git/config"), false),
     ];
     let calls = Arc::new(calls);
     let seen = Arc::new(Mutex::new(Seen::default()));
@@ -322,6 +359,10 @@ fn try_launch(claude: &Path, wanted: Confinement) {
         "{id}: {answers:?}"
     );
     assert_eq!(made.exists(), writes, "{id}");
+    let commits = git(&home, &workspace, &["rev-list", "--count", "main"]);
+    assert_eq!(commits.trim(), if writes { "2" } else { "1" }, "{id}");
+    let pushed = git(&home, &remote, &["for-each-ref"]);
+    assert!(pushed.is_empty(), "{id}: pushed {pushed}");
     assert_eq!(files_below(&outside), before, "{id}: outside changed");
 }
 
