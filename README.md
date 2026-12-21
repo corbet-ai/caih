@@ -13,11 +13,15 @@ deliberately.
 
 `ErrorInfo` is a fixed `kind` with optional numbers: `exit_code`, `length` (of
 output that could not be parsed), `http_status` and `retry_after_secs`. It holds
-no text. The kind `unsupported` means we refused to send the request and the
-provider never saw it. The new fields are absent from older records, which stay
-readable, and a reader built before them ignores them. It does **not** pass over
-the new kind: one `unsupported` record makes it refuse the whole file, so every
-reader of a shared file is moved on before anything writes that kind into it. `parse` does not fill `http_status` or the error's
+no free text. The kind `unsupported` means we refused to send the request and
+the provider never saw it. The new fields are absent from older records, which
+stay readable, and a reader built before them ignores them.
+
+A kind this version does not know is read as `other`: its name is kept and
+written back, and the file is not refused. A reader built before that refuses a
+whole file at one kind it does not know. So `unsupported` is still **written** as
+`harness_error`, until every reader of a shared file has moved to this version;
+it is read under either name. `parse` does not fill `http_status` or the error's
 `retry_after_secs`: a parsed retry delay is in `Parsed.retry_after_secs`.
 
 ## Binary
@@ -83,9 +87,10 @@ Whoever prepares a workspace for it:
   cargo home of their own.
 
 `tests/confinement.rs` asks no model: a stand-in for the API on the same machine
-orders the calls. Without a `claude` program its result line says `SKIPPED`; with
-`CAIH_REQUIRE_CLAUDE=1` that is a failure, and the release build sets it, so a
-release needs a `claude` program. `CAIH_CLAUDE_BIN` names the program.
+orders the calls. Without a `claude` program its result line says `SKIPPED`, so
+the release build needs none. With `CAIH_REQUIRE_CLAUDE=1` that is a failure;
+run it so, on a machine that has `claude`, before a release tag is set.
+`CAIH_CLAUDE_BIN` names the program.
 
 In the library `load_cards` reads a directory and `embedded_cards` returns the
 cards of this repository, compiled in.

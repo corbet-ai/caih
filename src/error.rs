@@ -1,70 +1,120 @@
 //! Structured error classification: fixed enum kinds plus optional numbers (exit code, unparsable
 //! byte length, HTTP status, retry delay). Never carries free text from a harness, observer, or
-//! model.
+//! model; the only name kept from a record is that of a kind added later ([`KindName`]).
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::proc::Outcome;
 
-/// Closed set of error categories recorded in JSONL logs, observation caches, and stdout.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ErrorKind {
-    StartFailed,
-    TimedOut,
-    NonZeroExit,
-    KilledBySignal,
-    RateLimit,
-    PaymentRequired,
-    QuotaExceeded,
-    AuthError,
-    NetworkError,
-    HarnessError,
-    Unparsable,
-    GateFailed,
-    GateTimedOut,
-    GateStartFailed,
-    ObserverMissingBinary,
-    ObserverMisconfigured,
-    ObserverTaskFailed,
-    ObserverProviderMissing,
-    ObserverGroupMissing,
-    ObserverProviderError,
-    ObserverRefreshFailed,
+/// Longest kind name a record keeps when this version does not know it.
+const KIND_NAME_MAX: usize = 48;
+
+/// The name of an error kind this version does not know, kept so that a record is written back
+/// as it was read. It holds lower-case letters, digits and `_` only, so no free text: anything
+/// else is dropped and the name is empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KindName {
+    bytes: [u8; KIND_NAME_MAX],
+    len: u8,
+}
+
+impl KindName {
+    fn new(text: &str) -> Self {
+        let mut bytes = [0; KIND_NAME_MAX];
+        let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+        let len = if text.len() <= KIND_NAME_MAX && text.bytes().all(plain) {
+            bytes[..text.len()].copy_from_slice(text.as_bytes());
+            text.len() as u8
+        } else {
+            0
+        };
+        Self { bytes, len }
+    }
+
+    /// The name as read; empty when it was not a plain name.
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+
+macro_rules! error_kinds {
+    ($($(#[$doc:meta])* $variant:ident => $name:literal,)*) => {
+        /// Error categories recorded in JSONL logs, observation caches, and stdout. A record
+        /// with a kind added later is read as [`ErrorKind::Other`], not refused.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum ErrorKind {
+            $($(#[$doc])* $variant,)*
+            /// A kind this version does not know.
+            Other(KindName),
+        }
+
+        impl ErrorKind {
+            /// The name of the kind; `other` for one this version does not know.
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(ErrorKind::$variant => $name,)*
+                    ErrorKind::Other(_) => "other",
+                }
+            }
+
+            fn from_name(text: &str) -> Self {
+                match text {
+                    $($name => ErrorKind::$variant,)*
+                    "other" => ErrorKind::Other(KindName::new("")),
+                    unknown => ErrorKind::Other(KindName::new(unknown)),
+                }
+            }
+        }
+    };
+}
+
+error_kinds! {
+    StartFailed => "start_failed",
+    TimedOut => "timed_out",
+    NonZeroExit => "non_zero_exit",
+    KilledBySignal => "killed_by_signal",
+    RateLimit => "rate_limit",
+    PaymentRequired => "payment_required",
+    QuotaExceeded => "quota_exceeded",
+    AuthError => "auth_error",
+    NetworkError => "network_error",
+    HarnessError => "harness_error",
+    Unparsable => "unparsable",
+    GateFailed => "gate_failed",
+    GateTimedOut => "gate_timed_out",
+    GateStartFailed => "gate_start_failed",
+    ObserverMissingBinary => "observer_missing_binary",
+    ObserverMisconfigured => "observer_misconfigured",
+    ObserverTaskFailed => "observer_task_failed",
+    ObserverProviderMissing => "observer_provider_missing",
+    ObserverGroupMissing => "observer_group_missing",
+    ObserverProviderError => "observer_provider_error",
+    ObserverRefreshFailed => "observer_refresh_failed",
     /// We refused to send it: the provider never saw it, so it is no failure of theirs.
-    Unsupported,
+    Unsupported => "unsupported",
+}
+
+/// Readers built before `unsupported` refuse a whole file at it, so until all of them know it a
+/// record says `harness_error` in its place. A kind read but not known is written as read.
+impl Serialize for ErrorKind {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            ErrorKind::Unsupported => ErrorKind::HarnessError.as_str(),
+            ErrorKind::Other(name) if !name.as_str().is_empty() => name.as_str(),
+            kind => kind.as_str(),
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for ErrorKind {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(|text| Self::from_name(&text))
+    }
 }
 
 impl ErrorKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ErrorKind::StartFailed => "start_failed",
-            ErrorKind::TimedOut => "timed_out",
-            ErrorKind::NonZeroExit => "non_zero_exit",
-            ErrorKind::KilledBySignal => "killed_by_signal",
-            ErrorKind::RateLimit => "rate_limit",
-            ErrorKind::PaymentRequired => "payment_required",
-            ErrorKind::QuotaExceeded => "quota_exceeded",
-            ErrorKind::AuthError => "auth_error",
-            ErrorKind::NetworkError => "network_error",
-            ErrorKind::HarnessError => "harness_error",
-            ErrorKind::Unparsable => "unparsable",
-            ErrorKind::GateFailed => "gate_failed",
-            ErrorKind::GateTimedOut => "gate_timed_out",
-            ErrorKind::GateStartFailed => "gate_start_failed",
-            ErrorKind::ObserverMissingBinary => "observer_missing_binary",
-            ErrorKind::ObserverMisconfigured => "observer_misconfigured",
-            ErrorKind::ObserverTaskFailed => "observer_task_failed",
-            ErrorKind::ObserverProviderMissing => "observer_provider_missing",
-            ErrorKind::ObserverGroupMissing => "observer_group_missing",
-            ErrorKind::ObserverProviderError => "observer_provider_error",
-            ErrorKind::ObserverRefreshFailed => "observer_refresh_failed",
-            ErrorKind::Unsupported => "unsupported",
-        }
-    }
-
     pub fn is_specific(self) -> bool {
         matches!(
             self,
@@ -91,7 +141,7 @@ impl fmt::Display for ErrorKind {
     }
 }
 
-/// Structured error record: enum kind plus optional numbers. Contains no string fields by
+/// Structured error record: enum kind plus optional numbers. Contains no free text by
 /// construction. Every field beside `kind` may be absent, so older records stay readable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorInfo {
@@ -283,6 +333,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_kind_added_later_is_kept_and_does_not_refuse_the_record() {
+        let text = r#"{"kind":"moved_away","http_status":410}"#;
+        let got: ErrorInfo = serde_json::from_str(text).unwrap();
+        assert!(matches!(got.kind, ErrorKind::Other(name) if name.as_str() == "moved_away"));
+        assert_eq!((got.kind.as_str(), got.http_status), ("other", Some(410)));
+        assert!(!got.kind.is_exhaustion() && !got.kind.is_specific());
+        assert_eq!(serde_json::to_string(&got).unwrap(), text);
+        for free in ["Bearer abc", &"a".repeat(49)] {
+            let got: ErrorKind = serde_json::from_value(free.into()).unwrap();
+            assert_eq!(serde_json::to_string(&got).unwrap(), r#""other""#);
+        }
+    }
+
+    #[test]
+    fn our_refusal_is_written_under_the_old_name_and_both_are_read() {
+        let refusal = ErrorInfo::new(ErrorKind::Unsupported);
+        let written = serde_json::to_string(&refusal).unwrap();
+        assert_eq!(written, r#"{"kind":"harness_error"}"#);
+        assert_eq!(refusal.to_string(), "unsupported");
+        let read: ErrorKind = serde_json::from_str(r#""unsupported""#).unwrap();
+        assert_eq!(read, ErrorKind::Unsupported);
+        assert!(!read.is_exhaustion() && !read.is_specific());
+    }
+
+    #[test]
     fn classify_exit_produces_only_enum_kind_and_exit_code() {
         let e1 = classify_exit(
             Some(1),
@@ -337,14 +412,6 @@ mod tests {
         );
         assert_eq!(serde_json::from_str::<ErrorInfo>(&line).unwrap(), new);
         assert_eq!(new.to_string(), "rate_limit (http 429) (retry after 30s)");
-
-        let ours = ErrorInfo::new(ErrorKind::Unsupported);
-        assert_eq!(
-            serde_json::to_string(&ours).unwrap(),
-            r#"{"kind":"unsupported"}"#
-        );
-        assert_eq!(ours.kind.as_str(), "unsupported");
-        assert!(!ours.kind.is_exhaustion() && !ours.kind.is_specific());
     }
 
     fn failed(stdout: &str, stderr: &str) -> Outcome {
