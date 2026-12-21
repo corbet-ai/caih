@@ -2,8 +2,8 @@
 
 Letter `h` of `corbet-ai`: harnesses and sessions. This repository holds the
 `cai-h` crate and the `caih` binary: harness cards (`cards/*.toml`), safe
-subprocess execution, structured error classification, and strict output
-parsing. Sessions land in a later slice.
+subprocess execution, structured error classification, strict output parsing,
+and a session registry over the harness cards.
 
 The crate is consumed by `corbet-ai/cai`. That repository's own `h/` copy is
 deleted by slice 04 once a release exists; until then the two copies coexist
@@ -16,6 +16,10 @@ deliberately.
 ```
 caih cards [--cards-dir DIR] [--json]
 caih validate [--cards-dir DIR]
+caih sessions list      [--sessions-file FILE] [--cards-dir DIR] [--json]
+caih sessions declare   --id ID --harness H --launch L [--order-id OID] [--note TEXT]
+                        [--sessions-file FILE] [--cards-dir DIR]
+caih sessions set-state --id ID --state STATE [--sessions-file FILE] [--cards-dir DIR]
 ```
 
 `cards` prints a table (`harness  binary  model_flag  quota_reading`, one line
@@ -25,6 +29,38 @@ returns). `validate` loads and validates the cards and prints `ok: N cards`.
 Cards directory resolution: `--cards-dir`, then `$CAIH_CARDS_DIR`, then
 `./cards`. Exit codes: `0` success, `2` usage error, `1` load/validation
 failure.
+
+## Sessions
+
+A session records which declared launch a worker used and how far it got. It is
+data only: the registry never starts, attaches to, or stops a process.
+
+A record (`Session`) holds `id`, `harness`, `launch_id`, `state`, `created_at`
+and `updated_at` (RFC 3339 UTC), optional `order_id`, and an optional `note`
+(at most 120 characters, no control characters). There is no path, host, key, or
+secret field, by construction. `harness` and `launch_id` must name a launch on a
+loaded card.
+
+States and legal transitions:
+
+```
+declared    -> running | finished | failed
+running     -> finished | failed | timed-out | interrupted
+finished, failed, timed-out, interrupted   (terminal: accept nothing)
+```
+
+An illegal transition is a typed error; the journal is never silently rewritten.
+
+The journal is a single appended JSON-lines file (one object per line, fsynced).
+`list` shows the latest state per id in file order; `declare` appends a new
+`declared` record; `set-state` appends the next state when the transition is
+legal. File resolution: `--sessions-file`, then `$CAIH_SESSIONS_FILE`, then
+`./sessions.jsonl`. Cards resolve as above (`--cards-dir`, `$CAIH_CARDS_DIR`,
+`./cards`).
+
+Non-goals: no session herding, no terminal multiplexer or placement, no
+process control, and no concurrent multi-writer support. The journal is
+single-writer by design.
 
 ## Release
 

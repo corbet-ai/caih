@@ -5,6 +5,7 @@ pub mod cards;
 pub mod error;
 pub mod harness;
 pub mod proc;
+pub mod sessions;
 
 pub use cards::{
     BriefViaCard, CardLaunch, CardOrigin, CardOutput, HarnessCard, RemoteTransport, card_launcher,
@@ -14,3 +15,4 @@ pub use cards::{
 pub use error::{ErrorInfo, ErrorKind};
 pub use harness::{Output, Parsed};
 pub use proc::{HarnessOutcome, Outcome, Spec, minimal_env, minimal_env_unset};
+pub use sessions::{Session, SessionRegistry, SessionState};

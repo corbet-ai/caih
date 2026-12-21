@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use cai_h::load_cards;
+use cai_h::sessions::{Session, SessionRegistry, SessionState, now_rfc3339, validate_note};
 
 fn main() -> ExitCode {
     match run() {
@@ -31,6 +32,7 @@ fn run() -> Result<(), Error> {
     match cmd.as_str() {
         "cards" => cmd_cards(args.collect()),
         "validate" => cmd_validate(args.collect()),
+        "sessions" => cmd_sessions(args.collect()),
         "-h" | "--help" | "help" => {
             print!("{USAGE}");
             Ok(())
@@ -45,11 +47,33 @@ Usage: caih <command> [options]
 Commands:
   cards     List harness cards (text table, or JSON with --json)
   validate  Load and validate harness cards
+  sessions  Record and inspect session lifecycle (see `caih sessions --help`)
 
 Options:
   --cards-dir <DIR>  Directory of harness card TOML files
   --json             Emit JSON (cards command only)
   -h, --help         Show this help
+";
+
+const SESSIONS_USAGE: &str = "\
+Usage: caih sessions <subcommand> [options]
+
+Subcommands:
+  list       One line per current session: id harness launch state updated_at
+             (JSON array with --json)
+  declare    Append a new session in state `declared`
+  set-state  Append a new state for an existing session
+
+Options:
+  --sessions-file <FILE>  Journal file (default: $CAIH_SESSIONS_FILE, else ./sessions.jsonl)
+  --cards-dir <DIR>       Directory of harness card TOML files
+  --json                  Emit JSON (list only)
+  --id <ID>               Session id (declare, set-state)
+  --harness <H>           Harness card name (declare)
+  --launch <L>            Launch id on that card (declare)
+  --order-id <OID>        Optional order id (declare)
+  --note <TEXT>           Optional note, at most 120 chars (declare)
+  --state <STATE>         New state (set-state)
 ";
 
 fn usage() -> String {
@@ -166,6 +190,168 @@ fn cmd_validate(args: Vec<String>) -> Result<(), Error> {
     let dir = resolve_cards_dir(opts.cards_dir)?;
     let cards = load_cards(&dir).map_err(|e| Error::Failure(format!("{e:#}")))?;
     println!("ok: {} cards", cards.len());
+    Ok(())
+}
+
+#[derive(Default)]
+struct SessionsOpts {
+    sessions_file: Option<PathBuf>,
+    cards_dir: Option<PathBuf>,
+    json: bool,
+    id: Option<String>,
+    harness: Option<String>,
+    launch: Option<String>,
+    order_id: Option<String>,
+    note: Option<String>,
+    state: Option<String>,
+}
+
+fn parse_sessions_opts(args: Vec<String>) -> Result<SessionsOpts, Error> {
+    let mut opts = SessionsOpts::default();
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        let mut value = |name: &str| {
+            it.next()
+                .ok_or_else(|| Error::Usage(format!("{name} requires a value")))
+        };
+        match arg.as_str() {
+            "--json" => opts.json = true,
+            "--sessions-file" => {
+                opts.sessions_file = Some(PathBuf::from(value("--sessions-file")?))
+            }
+            "--cards-dir" => opts.cards_dir = Some(PathBuf::from(value("--cards-dir")?)),
+            "--id" => opts.id = Some(value("--id")?),
+            "--harness" => opts.harness = Some(value("--harness")?),
+            "--launch" => opts.launch = Some(value("--launch")?),
+            "--order-id" => opts.order_id = Some(value("--order-id")?),
+            "--note" => opts.note = Some(value("--note")?),
+            "--state" => opts.state = Some(value("--state")?),
+            "-h" | "--help" => {
+                print!("{SESSIONS_USAGE}");
+                std::process::exit(0);
+            }
+            other => {
+                return Err(Error::Usage(format!(
+                    "unknown option: {other}\n\n{SESSIONS_USAGE}"
+                )));
+            }
+        }
+    }
+    Ok(opts)
+}
+
+fn resolve_sessions_file(explicit: Option<PathBuf>) -> PathBuf {
+    if let Some(path) = explicit {
+        return path;
+    }
+    if let Ok(env_file) = std::env::var("CAIH_SESSIONS_FILE") {
+        let trimmed = env_file.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    PathBuf::from("./sessions.jsonl")
+}
+
+fn cmd_sessions(args: Vec<String>) -> Result<(), Error> {
+    let mut args = args.into_iter();
+    let Some(sub) = args.next() else {
+        return Err(Error::Usage(SESSIONS_USAGE.to_string()));
+    };
+    let opts = parse_sessions_opts(args.collect())?;
+    match sub.as_str() {
+        "list" => cmd_sessions_list(opts),
+        "declare" => cmd_sessions_declare(opts),
+        "set-state" => cmd_sessions_set_state(opts),
+        "-h" | "--help" => {
+            print!("{SESSIONS_USAGE}");
+            Ok(())
+        }
+        other => Err(Error::Usage(format!(
+            "unknown sessions subcommand: {other}\n\n{SESSIONS_USAGE}"
+        ))),
+    }
+}
+
+fn open_registry(opts: &SessionsOpts) -> Result<SessionRegistry, Error> {
+    let cards_dir = resolve_cards_dir(opts.cards_dir.clone())?;
+    let file = resolve_sessions_file(opts.sessions_file.clone());
+    SessionRegistry::open(&file, &cards_dir).map_err(|e| Error::Failure(format!("{e:#}")))
+}
+
+fn cmd_sessions_list(opts: SessionsOpts) -> Result<(), Error> {
+    let reg = open_registry(&opts)?;
+    let sessions = reg.list().map_err(|e| Error::Failure(format!("{e:#}")))?;
+    if opts.json {
+        println!(
+            "{}",
+            serde_json::to_string(&sessions)
+                .map_err(|e| Error::Failure(format!("serialize sessions: {e}")))?
+        );
+        return Ok(());
+    }
+    for s in sessions {
+        println!(
+            "{} {} {} {} {}",
+            s.id,
+            s.harness,
+            s.launch_id,
+            s.state.as_str(),
+            s.updated_at
+        );
+    }
+    Ok(())
+}
+
+fn required<T>(val: Option<T>, flag: &str) -> Result<T, Error> {
+    val.ok_or_else(|| Error::Usage(format!("{flag} is required")))
+}
+
+fn cmd_sessions_declare(opts: SessionsOpts) -> Result<(), Error> {
+    let id = required(opts.id.clone(), "--id")?;
+    let harness = required(opts.harness.clone(), "--harness")?;
+    let launch_id = required(opts.launch.clone(), "--launch")?;
+    if let Some(note) = &opts.note {
+        validate_note(note).map_err(|e| Error::Failure(format!("{e:#}")))?;
+    }
+    let at = now_rfc3339().map_err(|e| Error::Failure(format!("{e:#}")))?;
+    let reg = open_registry(&opts)?;
+    let session = Session::declared(id, harness, launch_id, at, opts.order_id, opts.note);
+    reg.append(&session)
+        .map_err(|e| Error::Failure(format!("{e:#}")))?;
+    Ok(())
+}
+
+fn cmd_sessions_set_state(opts: SessionsOpts) -> Result<(), Error> {
+    let id = required(opts.id.clone(), "--id")?;
+    let raw = required(opts.state.clone(), "--state")?;
+    let Some(state) = SessionState::parse(&raw) else {
+        return Err(Error::Usage(format!(
+            "unknown state: {raw}\n\n{SESSIONS_USAGE}"
+        )));
+    };
+    let reg = open_registry(&opts)?;
+    let Some(prev) = reg
+        .by_id(&id)
+        .map_err(|e| Error::Failure(format!("{e:#}")))?
+    else {
+        return Err(Error::Failure(format!("unknown session: {id}")));
+    };
+    if !prev.state.can_transition_to(state) {
+        return Err(Error::Failure(format!(
+            "illegal transition {} -> {} for session {id}",
+            prev.state.as_str(),
+            state.as_str()
+        )));
+    }
+    let at = now_rfc3339().map_err(|e| Error::Failure(format!("{e:#}")))?;
+    let next = Session {
+        state,
+        updated_at: at,
+        ..prev
+    };
+    reg.append(&next)
+        .map_err(|e| Error::Failure(format!("{e:#}")))?;
     Ok(())
 }
 

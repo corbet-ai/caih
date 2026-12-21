@@ -142,6 +142,26 @@ fn parse_rfc3339_epoch(s: &str) -> Option<u64> {
     u64::try_from(utc_secs).ok()
 }
 
+/// Format a UTC epoch in seconds as an RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
+///
+/// Crate-internal: reuses this module's calendar math so epoch conversion lives in one place.
+pub(crate) fn format_rfc3339_utc(epoch: u64) -> String {
+    let days = (epoch / 86_400) as i64;
+    let secs = epoch % 86_400;
+    let (y, m, d) = civil_from_days(days);
+    let (h, mi, s) = (secs / 3_600, (secs % 3_600) / 60, secs % 60);
+    format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
+}
+
+/// Whether `s` is a strict RFC 3339 timestamp in UTC (a `Z` offset, no other zone).
+///
+/// Crate-internal: reuses the same strict parser as the reset-hint readers so timestamp
+/// validation lives in one place. Non-UTC offsets are rejected.
+pub(crate) fn is_rfc3339_utc(s: &str) -> bool {
+    let t = s.trim();
+    (t.ends_with('Z') || t.ends_with('z')) && parse_rfc3339_epoch(t).is_some()
+}
+
 /// Extract numeric `(reset_at_epoch, retry_after_secs)` from raw error text.
 /// Never returns any slice of `text`.
 pub fn extract_reset_hint_from_text(text: &str) -> (Option<u64>, Option<u64>) {
