@@ -46,6 +46,11 @@ Cards directory resolution: `--cards-dir`, then `$CAIH_CARDS_DIR`, then
 `./cards`. Exit codes: `0` success, `2` usage error, `1` load/validation
 failure.
 
+What ran is read from the harness's output where it reports it: `claude-json`
+gives the session id and the model (of several, the one with the most output
+tokens), `opencode-json` the session id, `agy-json` and `text` neither. A value
+that does not look like an identifier is dropped.
+
 ## Sessions
 
 A session records which declared launch a worker used and how far it got. It is

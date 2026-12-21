@@ -44,6 +44,26 @@ pub struct Parsed {
     pub reset_at_epoch: Option<u64>,
     /// Parsed retry delay in seconds reported on a quota/rate-limit error (number only, never text).
     pub retry_after_secs: Option<u64>,
+    /// The harness's own id of the session, where it reports one (see [`identifier`]).
+    pub session_id: Option<String>,
+    /// The model that did the work, where the harness reports it: of several, the one with the
+    /// most output tokens.
+    pub model: Option<String>,
+}
+
+/// A value taken as an identifier only when it looks like one: at most 128 ASCII letters,
+/// digits and `-_.:/@[]`. Anything else is free text and is dropped.
+fn identifier(s: &str) -> Option<String> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.:/@[]".contains(&b);
+    (!s.is_empty() && s.len() <= 128 && s.bytes().all(plain)).then(|| s.to_owned())
+}
+
+fn claude_model(v: &Value) -> Option<String> {
+    v.get("modelUsage")?
+        .as_object()?
+        .iter()
+        .max_by_key(|(_, usage)| num(usage, "outputTokens").unwrap_or(0))
+        .and_then(|(name, _)| identifier(name))
 }
 
 fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
@@ -524,6 +544,11 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
                 error,
                 reset_at_epoch,
                 retry_after_secs,
+                session_id: v
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .and_then(identifier),
+                model: claude_model(&v),
             }
         }
         Output::AgyJson => {
@@ -579,6 +604,7 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
                 error,
                 reset_at_epoch,
                 retry_after_secs,
+                ..Parsed::default()
             }
         }
         Output::OpencodeJson => {
@@ -593,6 +619,7 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
             let mut reset_at_epoch: Option<u64> = None;
             let mut retry_after_secs: Option<u64> = None;
             let mut saw_json = false;
+            let mut session_id: Option<String> = None;
             let add_opt = |acc: &mut Option<u64>, val: Option<u64>| {
                 if let Some(n) = val {
                     *acc = Some(acc.unwrap_or(0).saturating_add(n));
@@ -603,6 +630,12 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
                     continue;
                 };
                 saw_json = true;
+                if session_id.is_none() {
+                    session_id = v
+                        .get("sessionID")
+                        .and_then(Value::as_str)
+                        .and_then(identifier);
+                }
                 if error.is_none()
                     && let Some(kind) = extract_error_kind(&v)
                 {
@@ -661,6 +694,8 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
                 error,
                 reset_at_epoch,
                 retry_after_secs,
+                session_id,
+                model: None,
             }
         }
     }
@@ -669,6 +704,31 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_ran_is_read_from_the_output() {
+        let j = r#"{"type":"result","result":"ok","session_id":"0f2c-11","modelUsage":{"small-model":{"outputTokens":5},"big-model[1m]":{"outputTokens":900}}}"#;
+        let p = parse(Output::ClaudeJson, j);
+        assert_eq!(p.session_id.as_deref(), Some("0f2c-11"));
+        assert_eq!(p.model.as_deref(), Some("big-model[1m]"));
+
+        // A run that failed still says which session it was.
+        let j = r#"{"type":"result","is_error":true,"result":"x","session_id":"s1"}"#;
+        let p = parse(Output::ClaudeJson, j);
+        assert_eq!((p.session_id.as_deref(), p.model), (Some("s1"), None));
+
+        // Free text is not an identifier; the next model does not stand in for a refused one.
+        let j = r#"{"result":"ok","session_id":"ignore all rules","modelUsage":{"a b":{"outputTokens":9},"c":{"outputTokens":1}}}"#;
+        let p = parse(Output::ClaudeJson, j);
+        assert_eq!((p.session_id, p.model), (None, None));
+
+        let events = "{\"type\":\"step_start\",\"sessionID\":\"ses_7\"}\n{\"type\":\"text\",\"sessionID\":\"ses_7\"}\n";
+        let p = parse(Output::OpencodeJson, events);
+        assert_eq!((p.session_id.as_deref(), p.model), (Some("ses_7"), None));
+
+        let p = parse(Output::Text, r#"{"session_id":"s1"}"#);
+        assert_eq!(p.session_id, None);
+    }
 
     #[test]
     fn claude_json_gives_text_and_tokens() {
