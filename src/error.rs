@@ -234,26 +234,48 @@ pub fn classify_exit(code: Option<i32>, stderr: &str) -> ErrorInfo {
 }
 
 /// Combine subprocess outcome and parsed harness error into a single structured `ErrorInfo`.
+///
+/// Our own refusal (`Unsupported`) stands whatever the process printed. The parsed error's
+/// numbers are kept, with the process's exit code, where the kind is the parsed one or one that
+/// says nothing about the cause.
 pub fn classify_outcome(out: &Outcome, parsed_error: Option<ErrorInfo>) -> Option<ErrorInfo> {
     if out.timed_out {
         return Some(ErrorInfo::new(ErrorKind::TimedOut));
     }
-    if out.code != Some(0) {
-        let exit_err = classify_exit(out.code, &out.stderr);
-        if exit_err.kind.is_specific() {
-            return Some(exit_err);
-        }
-        if let Some(pe) = parsed_error
-            && pe.kind.is_specific()
-        {
-            return Some(ErrorInfo::with_exit_code(pe.kind, out.code));
-        }
-        if let Some(stdout_kind) = classify_text_kind(&out.stdout) {
-            return Some(ErrorInfo::with_exit_code(stdout_kind, out.code));
-        }
-        return Some(exit_err);
+    if out.code == Some(0) {
+        return parsed_error;
     }
-    parsed_error
+    let exited = |pe: ErrorInfo| ErrorInfo {
+        exit_code: out.code,
+        ..pe
+    };
+    if let Some(pe) = parsed_error
+        && pe.kind == ErrorKind::Unsupported
+    {
+        return Some(exited(pe));
+    }
+    // A kind read from the process's output, with the parsed numbers if it is the parsed kind.
+    let of_kind = |kind| match parsed_error {
+        Some(pe) if pe.kind == kind => exited(pe),
+        _ => ErrorInfo::with_exit_code(kind, out.code),
+    };
+    let exit_err = classify_exit(out.code, &out.stderr);
+    if exit_err.kind.is_specific() {
+        return Some(of_kind(exit_err.kind));
+    }
+    if let Some(pe) = parsed_error
+        && pe.kind.is_specific()
+    {
+        return Some(exited(pe));
+    }
+    if let Some(stdout_kind) = classify_text_kind(&out.stdout) {
+        return Some(of_kind(stdout_kind));
+    }
+    Some(ErrorInfo {
+        http_status: parsed_error.and_then(|pe| pe.http_status),
+        retry_after_secs: parsed_error.and_then(|pe| pe.retry_after_secs),
+        ..exit_err
+    })
 }
 
 #[cfg(test)]
@@ -323,6 +345,66 @@ mod tests {
         );
         assert_eq!(ours.kind.as_str(), "unsupported");
         assert!(!ours.kind.is_exhaustion() && !ours.kind.is_specific());
+    }
+
+    fn failed(stdout: &str, stderr: &str) -> Outcome {
+        Outcome {
+            code: Some(1),
+            stdout: stdout.to_owned(),
+            stderr: stderr.to_owned(),
+            timed_out: false,
+            seconds: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_failed_process_does_not_turn_our_refusal_into_its_failure() {
+        let ours = ErrorInfo::new(ErrorKind::Unsupported);
+        let recorded = ErrorInfo::with_exit_code(ErrorKind::Unsupported, Some(1));
+        assert_eq!(
+            classify_outcome(&failed("", ""), Some(ours)),
+            Some(recorded)
+        );
+    }
+
+    #[test]
+    fn our_refusal_does_not_block_the_offer_because_of_a_word_in_the_output() {
+        let ours = ErrorInfo::new(ErrorKind::Unsupported);
+        for out in [failed("", "request refused"), failed("429", "")] {
+            let got = classify_outcome(&out, Some(ours)).unwrap();
+            assert_eq!(got.kind, ErrorKind::Unsupported);
+            assert!(!got.kind.is_exhaustion());
+        }
+    }
+
+    #[test]
+    fn a_failed_process_keeps_the_parsed_numbers() {
+        let mut limit = ErrorInfo::new(ErrorKind::RateLimit);
+        limit.http_status = Some(429);
+        limit.retry_after_secs = Some(30);
+        let mut kept = limit;
+        kept.exit_code = Some(1);
+        // Alone, with the same kind on stderr, and with it on stdout.
+        for out in [
+            failed("", ""),
+            failed("", "429 too many"),
+            failed("429", ""),
+        ] {
+            assert_eq!(classify_outcome(&out, Some(limit)), Some(kept));
+        }
+        // Another cause on stderr says nothing about these numbers.
+        assert_eq!(
+            classify_outcome(&failed("", "401"), Some(limit)),
+            Some(ErrorInfo::with_exit_code(ErrorKind::AuthError, Some(1)))
+        );
+        // A parsed error that names no cause leaves the exit code, and its numbers with it.
+        let mut vague = ErrorInfo::new(ErrorKind::HarnessError);
+        vague.http_status = Some(500);
+        let got = classify_outcome(&failed("", ""), Some(vague)).unwrap();
+        assert_eq!(
+            (got.kind, got.exit_code, got.http_status),
+            (ErrorKind::NonZeroExit, Some(1), Some(500))
+        );
     }
 
     #[test]
