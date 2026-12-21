@@ -216,6 +216,36 @@ struct Journal {
     unfinished: Vec<u8>,
 }
 
+/// The file the journal path leads to, so that every name of one journal meets on one lock.
+/// A journal that does not exist yet is followed through a dangling symlink and placed in its
+/// resolved directory.
+fn resolve(path: &Path) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    let mut path = path.to_path_buf();
+    // As many links as the kernel follows; a loop fails at open.
+    for _ in 0..40 {
+        let Ok(target) = std::fs::read_link(&path) else {
+            break;
+        };
+        // An absolute target replaces the whole path.
+        path = path.parent().unwrap_or(Path::new("")).join(target);
+    }
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return path;
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    match std::fs::canonicalize(dir) {
+        Ok(dir) => dir.join(name),
+        Err(_) => path,
+    }
+}
+
 /// The file `<journal><suffix>` beside the journal.
 fn beside(journal: &Path, suffix: &str) -> PathBuf {
     let mut name = journal.to_path_buf().into_os_string();
@@ -328,16 +358,10 @@ impl SessionRegistry {
         &self.path
     }
 
-    /// The lock file beside the journal. It holds no data.
-    fn lock_path(&self) -> PathBuf {
-        let mut name = self.path.clone().into_os_string();
-        name.push(".lock");
-        name.into()
-    }
-
-    /// Take the writers' exclusive lock; dropping the returned file releases it.
-    fn lock_exclusive(&self) -> Result<File> {
-        let path = self.lock_path();
+    /// Take the writers' exclusive lock on the file beside `journal` (it holds no data);
+    /// dropping the returned file releases it.
+    fn lock_exclusive(journal: &Path) -> Result<File> {
+        let path = beside(journal, ".lock");
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -351,8 +375,8 @@ impl SessionRegistry {
 
     /// Take a reader's shared lock. No lock file means nothing was ever appended under one;
     /// a reader creates no files.
-    fn lock_shared(&self) -> Result<Option<File>> {
-        let path = self.lock_path();
+    fn lock_shared(journal: &Path) -> Result<Option<File>> {
+        let path = beside(journal, ".lock");
         let file = match File::open(&path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -365,8 +389,9 @@ impl SessionRegistry {
 
     /// The journal as it is now, read under the shared lock.
     fn read(&self) -> Result<Journal> {
-        let _lock = self.lock_shared()?;
-        read_journal(&self.path)
+        let journal = resolve(&self.path);
+        let _lock = Self::lock_shared(&journal)?;
+        read_journal(&journal)
     }
 
     /// Every record in file order (one per appended line).
@@ -407,11 +432,12 @@ impl SessionRegistry {
     /// append it as one JSON line and fsync, all under the journal lock. Nothing is written
     /// when validation fails.
     pub fn append(&self, session: &Session) -> Result<()> {
-        let _lock = self.lock_exclusive()?;
+        let journal = resolve(&self.path);
+        let _lock = Self::lock_exclusive(&journal)?;
         let Journal {
             records,
             unfinished,
-        } = read_journal(&self.path)?;
+        } = read_journal(&journal)?;
         let last = records.into_iter().rfind(|r| r.id == session.id);
         if let Some(prev) = &last {
             if prev.harness != session.harness || prev.launch_id != session.launch_id {
@@ -434,13 +460,13 @@ impl SessionRegistry {
             .create(true)
             .read(true)
             .append(true)
-            .open(&self.path)
-            .with_context(|| format!("open {}", self.path.display()))?;
+            .open(&journal)
+            .with_context(|| format!("open {}", journal.display()))?;
         if !unfinished.is_empty() {
-            set_aside(&self.path, &file, &unfinished)?;
+            set_aside(&journal, &file, &unfinished)?;
         }
         append_line(&mut file, &line)
-            .with_context(|| format!("append to {}", self.path.display()))?;
+            .with_context(|| format!("append to {}", journal.display()))?;
         Ok(())
     }
 }

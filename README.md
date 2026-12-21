@@ -55,7 +55,9 @@ An illegal transition is a typed error; the journal is never silently rewritten.
 The journal is a single appended JSON-lines file (one object per line, fsynced).
 Several processes may write it: each append holds an exclusive lock on
 `<journal>.lock` (an empty file beside the journal, which stays there) from the
-check of the last state to the fsync, and reads hold it shared.
+check of the last state to the fsync, and reads hold it shared. `<journal>` is
+the file the path resolves to, so a symlink and its target share one lock; hard
+links do not.
 
 An append that fails leaves the journal as it was. A last line without a
 newline is kept when it is a whole record. When it is not (the writer died

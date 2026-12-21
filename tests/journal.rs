@@ -137,3 +137,28 @@ fn a_half_record_is_ignored_by_readers_and_set_aside_by_the_next_writer() {
     aside.push(b'\n');
     assert_eq!(read(&tmp.path().join("sessions.jsonl.torn")), aside);
 }
+
+#[test]
+fn a_symlink_and_its_target_share_one_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().join("real").join("sessions.jsonl");
+    std::fs::create_dir(tmp.path().join("real")).unwrap();
+    let link = tmp.path().join("link.jsonl");
+    std::os::unix::fs::symlink("real/sessions.jsonl", &link).unwrap();
+    let lock = std::fs::File::create(tmp.path().join("real").join("sessions.jsonl.lock")).unwrap();
+
+    // Once while the journal does not exist yet (a dangling link), once after.
+    for id in ["a", "b"] {
+        lock.lock().unwrap();
+        let mut writer = declare(&link, id).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(
+            writer.try_wait().unwrap().is_none(),
+            "{id}: did not wait for the lock beside the target"
+        );
+        lock.unlock().unwrap();
+        assert!(writer.wait().unwrap().success());
+    }
+    assert_eq!(listed(&real), ["a", "b"]);
+    assert!(!tmp.path().join("link.jsonl.lock").exists());
+}
