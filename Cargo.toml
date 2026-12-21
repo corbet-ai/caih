@@ -7,6 +7,10 @@ description = "Harnesses and safe subprocess execution, structured error classif
 repository = "https://git.corbet.ch/corbet-ai/caih"
 publish = false
 
+[[bin]]
+name = "caih"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1.0.105"
 libc = "0.2.192"
