@@ -24,8 +24,9 @@ caih sessions set-state --id ID --state STATE [--sessions-file FILE] [--cards-di
 
 `cards` prints a table (`harness  binary  model_flag  quota_reading`, one line
 per card). `--json` emits the card array as JSON (the same shape `load_cards`
-returns). A launch's `brief_via` is `stdin` or `file-arg`: the text of a brief
-never appears in the arguments, and any other value fails to load. `validate` loads and validates the cards and prints `ok: N cards`.
+returns). `validate` loads and validates the cards and prints `ok: N cards`.
+A launch's `brief_via` is `stdin` or `file-arg`: the text of a brief never
+appears in the arguments, and any other value fails to load.
 
 Cards directory resolution: `--cards-dir`, then `$CAIH_CARDS_DIR`, then
 `./cards`. Exit codes: `0` success, `2` usage error, `1` load/validation
@@ -37,7 +38,7 @@ A session records which declared launch a worker used and how far it got. It is
 data only: the registry never starts, attaches to, or stops a process.
 
 A record (`Session`) holds `id`, `harness`, `launch_id`, `state`, `created_at`
-and `updated_at` (RFC 3339 UTC), optional `order_id`, and an optional `note`
+and `updated_at` (RFC 3339 UTC), optional `order_id` (not empty), and an optional `note`
 (at most 120 characters, no control characters). There is no path, host, key, or
 secret field, by construction. `harness` and `launch_id` must name a launch on a
 loaded card.

@@ -162,3 +162,29 @@ fn a_symlink_and_its_target_share_one_lock() {
     assert_eq!(listed(&real), ["a", "b"]);
     assert!(!tmp.path().join("link.jsonl.lock").exists());
 }
+
+#[test]
+fn an_empty_order_id_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let journal = tmp.path().join("sessions.jsonl");
+    let mut cmd = declare(&journal, "a");
+    cmd.args(["--order-id", ""]);
+    let out = cmd.output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("order_id must not be empty"), "{stderr}");
+    assert!(!journal.exists());
+
+    // A record an older writer left with an empty order id still changes state.
+    succeed(declare(&journal, "old"));
+    let text = String::from_utf8(read(&journal)).unwrap();
+    std::fs::write(
+        &journal,
+        text.replace(r#""note""#, r#""order_id":"","note""#),
+    )
+    .unwrap();
+    succeed(sessions(
+        &journal,
+        &["set-state", "--id", "old", "--state", "running"],
+    ));
+}

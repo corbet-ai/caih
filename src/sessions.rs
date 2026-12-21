@@ -454,6 +454,16 @@ impl SessionRegistry {
                 bail!("session {:?}: created_at must not change", session.id);
             }
         }
+        // The journal's schema wants a non-empty order id. An older record that has an empty
+        // one may still change state.
+        if session
+            .order_id
+            .as_deref()
+            .is_some_and(|o| o.trim().is_empty())
+            && last.as_ref().is_none_or(|p| p.order_id != session.order_id)
+        {
+            bail!("session {:?}: order_id must not be empty", session.id);
+        }
         validate(&self.cards, last.map(|p| p.state), session)?;
         let line = serde_json::to_string(session).context("serialize session")?;
         let mut file = OpenOptions::new()
