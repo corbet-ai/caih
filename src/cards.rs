@@ -50,6 +50,18 @@ pub enum BriefViaCard {
     FileArg,
 }
 
+/// What a confined launch lets the worker do. It states what the launch's flags tell the
+/// harness's own permission system; it is not a sandbox. Both forms leave out the account's
+/// settings, hooks, plugins, memory and MCP servers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Confinement {
+    /// Read and search the workspace, nothing else.
+    ReadOnly,
+    /// Edit in the workspace and run git, cargo, ls and cat; never push.
+    Workspace,
+}
+
 /// How a remote harness stages the repository under review on the other machine, as data.
 /// Absent on local cards. The transport declares: bundle+copy+unpack the snapshot, run, fetch
 /// the verdict back, remove. Tested with a stub transport; never executed against a live host
@@ -84,6 +96,9 @@ pub struct CardLaunch {
     pub argv: Vec<String>,
     pub brief_via: BriefViaCard,
     pub output: String,
+    /// Absent: the launch is not confined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confinement: Option<Confinement>,
     #[serde(default = "default_timeout")]
     pub timeout_secs: u64,
     /// Declared maker served by this launch (e.g. "google", "anthropic", "deepseek").
@@ -179,6 +194,34 @@ fn check_origin(card: &str, field: &str, val: &str) -> Result<()> {
     Ok(())
 }
 
+/// The cards of this repository (`cards/*.toml`), compiled in: name and text.
+const EMBEDDED_CARDS: &[(&str, &str)] = &[
+    ("agy", include_str!("../cards/agy.toml")),
+    ("claude", include_str!("../cards/claude.toml")),
+    ("claude-fla", include_str!("../cards/claude-fla.toml")),
+    ("claude-free", include_str!("../cards/claude-free.toml")),
+    ("claude-go", include_str!("../cards/claude-go.toml")),
+    (
+        "claude-notebook",
+        include_str!("../cards/claude-notebook.toml"),
+    ),
+    ("codex", include_str!("../cards/codex.toml")),
+    ("opencode", include_str!("../cards/opencode.toml")),
+];
+
+/// The compiled-in cards, validated like loaded ones and sorted by `harness` id.
+pub fn embedded_cards() -> Result<Vec<HarnessCard>> {
+    let mut cards = Vec::with_capacity(EMBEDDED_CARDS.len());
+    for (stem, text) in EMBEDDED_CARDS {
+        let card: HarnessCard =
+            toml::from_str(text).with_context(|| format!("parse built-in card {stem}"))?;
+        validate_card(&card, Some(stem))?;
+        cards.push(card);
+    }
+    cards.sort_by(|a, b| a.harness.cmp(&b.harness));
+    Ok(cards)
+}
+
 /// Load and validate all `*.toml` harness cards in `dir`, sorted by `harness` id.
 pub fn load_cards(dir: &Path) -> Result<Vec<HarnessCard>> {
     let mut paths = Vec::new();
@@ -269,6 +312,15 @@ pub fn validate_card(card: &HarnessCard, expected_stem: Option<&str>) -> Result<
         }
         for arg in &launch.argv {
             reject_secret_like(&card.harness, &launch.id, arg)?;
+            if launch.confinement.is_some()
+                && (arg.contains("dangerously") || arg.contains("bypassPermissions"))
+            {
+                bail!(
+                    "harness card {}: confined launch {:?} switches the permission checks off",
+                    card.harness,
+                    launch.id
+                );
+            }
         }
         let _ = &launch.secret_env;
     }

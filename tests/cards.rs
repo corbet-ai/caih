@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use caih::{HarnessCard, load_cards};
+use caih::{Confinement, HarnessCard, load_cards};
 
 #[test]
 fn repo_harness_cards_parse_and_have_unique_ids() {
@@ -109,4 +109,58 @@ fn harness_card_rejects_a_brief_passed_in_argv() {
     .unwrap();
     let err = load_cards(dir.path()).unwrap_err();
     assert!(format!("{err:#}").contains("unknown variant"), "{err:#}");
+}
+
+#[test]
+fn embedded_cards_are_the_cards_of_the_repository() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("cards");
+    assert_eq!(caih::embedded_cards().unwrap(), load_cards(&dir).unwrap());
+}
+
+#[test]
+fn claude_declares_one_launch_for_each_confinement() {
+    let cards = caih::embedded_cards().unwrap();
+    let claude = cards.iter().find(|c| c.harness == "claude").unwrap();
+    for wanted in [
+        Some(Confinement::ReadOnly),
+        Some(Confinement::Workspace),
+        None,
+    ] {
+        let launches = claude.launches.iter().filter(|l| l.confinement == wanted);
+        assert_eq!(launches.count(), 1, "{wanted:?}");
+    }
+    assert!(
+        claude
+            .env_extra
+            .iter()
+            .any(|name| name == "CARGO_TARGET_DIR")
+    );
+}
+
+#[test]
+fn a_confined_launch_keeps_the_permission_checks() {
+    let cards = Path::new(env!("CARGO_MANIFEST_DIR")).join("cards");
+    let good = std::fs::read_to_string(cards.join("claude.toml")).unwrap();
+    let load = |text: String| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("claude.toml"), text).unwrap();
+        load_cards(dir.path())
+            .map(|_| ())
+            .map_err(|e| format!("{e:#}"))
+    };
+
+    let off = good.replace(
+        r#""--safe-mode", "--restricted""#,
+        r#""--dangerously-skip-permissions""#,
+    );
+    let err = load(off).unwrap_err();
+    assert!(err.contains("claude-read-only"), "{err}");
+
+    let bypass = good.replace(r#""acceptEdits""#, r#""bypassPermissions""#);
+    let err = load(bypass).unwrap_err();
+    assert!(err.contains("claude-workspace"), "{err}");
+
+    let unknown = good.replace(r#"confinement = "read-only""#, r#"confinement = "mostly""#);
+    let err = load(unknown).unwrap_err();
+    assert!(err.contains("unknown variant"), "{err}");
 }

@@ -16,6 +16,7 @@ notes = "Resolves as `claude` on PATH. Flags and the three listed env vars are r
 
 maker = "anthropic"
 env_unset = ["CLAUDE_CONFIG_DIR"]
+env_extra = ["CARGO_TARGET_DIR"]
 
 [[launches]]
 id = "claude-local"
@@ -24,6 +25,28 @@ argv = ["claude", "-p", "--dangerously-skip-permissions", "--output-format", "js
 brief_via = "stdin"
 output = "claude-json"
 timeout_secs = 1800
+
+# Reads and searches the workspace, nothing else.
+[[launches]]
+id = "claude-read-only"
+maker = "anthropic"
+confinement = "read-only"
+argv = ["claude", "-p", "--safe-mode", "--restricted", "--strict-mcp-config", "--tools", "Read,Glob,Grep", "--allowedTools", "Read,Glob,Grep", "--permission-mode", "dontAsk", "--output-format", "json", "--model", "{model}"]
+brief_via = "stdin"
+output = "claude-json"
+timeout_secs = 2400
+
+# Edits in the workspace and runs git, cargo, ls and cat. The tool rules are not a sandbox:
+# git and cargo run whatever the repository makes them run, and the push rule matches the
+# command `git push` only. Whoever prepares the workspace takes away what must not be reached.
+[[launches]]
+id = "claude-workspace"
+maker = "anthropic"
+confinement = "workspace"
+argv = ["claude", "-p", "--safe-mode", "--setting-sources", "", "--strict-mcp-config", "--tools", "Read,Edit,Write,Glob,Grep,Bash", "--allowedTools", "Read,Edit,Write,Glob,Grep,Bash(git:*),Bash(cargo:*),Bash(ls:*),Bash(cat:*)", "--disallowedTools", "Bash(git push:*)", "--permission-mode", "acceptEdits", "--output-format", "json", "--model", "{model}"]
+brief_via = "stdin"
+output = "claude-json"
+timeout_secs = 7200
 
 [usage]
 tokens = "usage.input_tokens / usage.output_tokens when the harness reports them"

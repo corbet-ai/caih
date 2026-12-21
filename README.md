@@ -28,6 +28,20 @@ returns). `validate` loads and validates the cards and prints `ok: N cards`.
 A launch's `brief_via` is `stdin` or `file-arg`: the text of a brief never
 appears in the arguments, and any other value fails to load.
 
+A launch may declare `confinement`: `read-only` (read and search the workspace,
+nothing else) or `workspace` (edit in the workspace and run git, cargo, ls and
+cat; never push). Both leave out the account's settings, hooks, plugins, memory
+and MCP servers. No `confinement` means the launch is not confined. The card
+states what the harness's own permission system is told; it is not a sandbox. In
+particular git and cargo run whatever the repository makes them run, and the
+push rule matches the command `git push` only, so whoever prepares a workspace
+takes away what must not be reached (a push address, keys). A confined launch
+that switches the permission checks off fails to load. `claude` declares both
+forms (`claude-read-only`, `claude-workspace`); no other card does yet.
+
+In the library `load_cards` reads a directory and `embedded_cards` returns the
+cards of this repository, compiled in.
+
 Cards directory resolution: `--cards-dir`, then `$CAIH_CARDS_DIR`, then
 `./cards`. Exit codes: `0` success, `2` usage error, `1` load/validation
 failure.
