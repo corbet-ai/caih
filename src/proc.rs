@@ -421,7 +421,7 @@ pub fn run(spec: &Spec) -> Result<Outcome> {
     let mut child = spawn_command(spec)?;
     let out = drain(child.stdout.take());
     let err = drain(child.stderr.take());
-    let ended = match child.wait_timeout(spec.timeout)? {
+    let ended = match wait_within(&mut child, spec.timeout)? {
         Some(status) => Some(status),
         None => end_at_deadline(&mut child)?,
     };
@@ -561,9 +561,28 @@ where
             }));
         }
 
-        let slice = (eff_deadline - now).min(Duration::from_millis(25));
+        let slice = (eff_deadline - now).min(LOOK_EVERY);
         if let Some(status) = child.wait_timeout(slice)? {
             return Ok(finish_exited(status, &mut forwarded_sig, out, err));
+        }
+    }
+}
+
+/// How long a child may have ended before the wait looks again without having been woken.
+const LOOK_EVERY: Duration = Duration::from_millis(25);
+
+/// Wait for the child for at most `budget`; `None`: it was still running at the last look. The
+/// wait is woken by a signal; it also looks on its own, so that a signal that never arrives costs
+/// [`LOOK_EVERY`] and not the whole budget.
+fn wait_within(child: &mut Child, budget: Duration) -> std::io::Result<Option<ExitStatus>> {
+    let start = Instant::now();
+    loop {
+        let left = budget.saturating_sub(start.elapsed());
+        if let Some(status) = child.wait_timeout(left.min(LOOK_EVERY))? {
+            return Ok(Some(status));
+        }
+        if left.is_zero() {
+            return Ok(None);
         }
     }
 }
