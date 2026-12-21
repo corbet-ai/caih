@@ -1,0 +1,89 @@
+harness = "claude-free"
+binary = "claude-free"
+version = "launcher script (unversioned); wraps claude 2.1.352 (Claude Code)"
+headless = "cd {workdir} && timeout {timeout_s} claude-free --provider <provider> --model {model} -- -p --dangerously-skip-permissions --output-format json (brief on stdin)"
+model_flag = "--model <ID> (launcher flag before --; defaults to the provider model)"
+list_models = "none"
+permissions_flag = "passed after -- to claude: --permission-mode <mode> (acceptEdits|auto|bypassPermissions|manual|dontAsk|plan) or --dangerously-skip-permissions"
+environment = [
+  "CLAUDE_FREE_NAME",
+  "CLAUDE_FREE_HOME",
+  "HOME",
+  "CLAUDE_CONFIG_DIR",
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_MODEL",
+  "ANTHROPIC_DEFAULT_OPUS_MODEL",
+  "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+  "ANTHROPIC_SMALL_FAST_MODEL",
+  "CLAUDE_CODE_SUBAGENT_MODEL",
+  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+]
+login = "Owner maintains provider API keys in sops-encrypted secrets files; at each start, the launcher decrypts the chosen provider key into process memory only."
+quota_reading = "none"
+notes = "Launcher must be on PATH or configured in local launchers.toml. Routes direct free-tier providers (--provider longcat, --provider modelscope) through Claude Code with isolated CLAUDE_CONFIG_DIR and unsets ANTHROPIC_API_KEY. Free providers may retain prompts; public zone only."
+
+env_extra = ["CLAUDE_FREE_NAME"]
+env_unset = ["ANTHROPIC_API_KEY"]
+
+[[launches]]
+id = "claude-free-longcat"
+maker = "longcat"
+argv = ["claude-free", "--provider", "longcat", "--model", "{model}", "--", "-p", "--dangerously-skip-permissions", "--output-format", "json"]
+brief_via = "stdin"
+output = "claude-json"
+timeout_secs = 600
+
+[[launches]]
+id = "claude-free-modelscope"
+maker = "deepseek"
+argv = ["claude-free", "--provider", "modelscope", "--model", "{model}", "--", "-p", "--dangerously-skip-permissions", "--output-format", "json"]
+brief_via = "stdin"
+output = "claude-json"
+timeout_secs = 600
+
+[usage]
+tokens = "usage.input_tokens / usage.output_tokens when the harness reports them"
+cost = "none reported by this harness"
+
+[output]
+flag = "--output-format json (passed after -- to claude)"
+final_text = "unverified"
+input_tokens = "unverified"
+output_tokens = "unverified"
+cache_tokens = "unverified"
+cost = "unverified"
+duration = "unverified"
+error_kind = "unverified"
+
+[exit_codes]
+launcher_auth_or_key_failed = "2 (secret decrypt failed or provider API key empty)"
+headless_run = "unverified (delegated to exec claude)"
+
+[origin]
+binary = "read"
+version = "read"
+headless = "unverified"
+model_flag = "read"
+list_models = "read"
+permissions_flag = "read"
+environment = "read"
+login = "read"
+quota_reading = "read"
+notes = "read"
+
+[origin.output]
+flag = "read"
+final_text = "unverified"
+input_tokens = "unverified"
+output_tokens = "unverified"
+cache_tokens = "unverified"
+cost = "unverified"
+duration = "unverified"
+error_kind = "unverified"
+
+[origin.exit_codes]
+launcher_auth_or_key_failed = "read"
+headless_run = "unverified"
+

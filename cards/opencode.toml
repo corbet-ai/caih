@@ -1,0 +1,77 @@
+harness = "opencode"
+binary = "opencode"
+version = "opencode v2.6.4"
+headless = "cd {workdir} && timeout {timeout_s} opencode run --model {model} --format json --auto --archived \"Do the task in {brief_file}\""
+model_flag = "--model, -m <provider/model#variant>"
+list_models = "opencode models"
+permissions_flag = "--auto (auto-approve permissions that are not explicitly denied)"
+environment = []
+login = "Owner runs `opencode auth login [target]` (and `opencode auth switch` / `opencode auth logout`); inspect stored integrations via `opencode auth list`."
+quota_reading = "none"
+notes = "Resolves as `opencode` on PATH. `opencode models` lists available models per `opencode --help`. `opencode stats` shows historical usage/cost statistics (not remaining quota). No environment variables or exit codes are documented in `opencode --help` or subcommand help. No native --cwd or --timeout flag on `opencode run`. Headless run was not executed against a model; exact headless invocation, JSON field names, exit codes, and any undocumented env vars are unverified."
+
+[[launches]]
+id = "opencode-pilot-neon"
+maker = "google"
+argv = ["opencode", "run", "-m", "google-ai-plan/gemini-4-neon", "--auto", "--format", "json", "Read the brief file {brief_file} and carry out the task described there."]
+brief_via = "file-arg"
+output = "opencode-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "opencode-pilot-hydrogen"
+maker = "google"
+argv = ["opencode", "run", "-m", "google-ai-plan/gemini-4-hydrogen", "--auto", "--format", "json", "Read the brief file {brief_file} and carry out the task described there."]
+brief_via = "file-arg"
+output = "opencode-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "opencode-go-run"
+argv = ["opencode", "run", "-m", "{model}", "--auto", "--format", "json", "Read the brief file {brief_file} and carry out the task described there."]
+brief_via = "file-arg"
+output = "opencode-json"
+timeout_secs = 2700
+
+[usage]
+tokens = "none read from this harness output"
+cost = "none read from this harness output"
+
+[output]
+flag = "--format json (on `opencode run`; choices: default, json)"
+final_text = "unverified"
+input_tokens = "unverified"
+output_tokens = "unverified"
+cache_tokens = "unverified"
+cost = "unverified"
+duration = "unverified"
+error_kind = "unverified"
+
+[exit_codes]
+headless_run = "unverified (not documented in opencode --help or opencode run --help)"
+
+[origin]
+binary = "read"
+version = "read"
+headless = "unverified"
+model_flag = "read"
+list_models = "read"
+permissions_flag = "read"
+environment = "unverified"
+login = "read"
+quota_reading = "read"
+notes = "read"
+
+[origin.output]
+flag = "read"
+final_text = "unverified"
+input_tokens = "unverified"
+output_tokens = "unverified"
+cache_tokens = "unverified"
+cost = "unverified"
+duration = "unverified"
+error_kind = "unverified"
+
+[origin.exit_codes]
+headless_run = "unverified"
+

@@ -1,0 +1,16 @@
+//! `cai-h`: harnesses, safe subprocess execution, structured error classification, and output
+//! parsing.
+
+pub mod cards;
+pub mod error;
+pub mod harness;
+pub mod proc;
+
+pub use cards::{
+    BriefViaCard, CardLaunch, CardOrigin, CardOutput, HarnessCard, RemoteTransport, card_launcher,
+    default_launcher_config, load_cards, load_launcher_dirs, missing_launchers, resolve_launcher,
+    validate_card,
+};
+pub use error::{ErrorInfo, ErrorKind};
+pub use harness::{Output, Parsed};
+pub use proc::{HarnessOutcome, Outcome, Spec, minimal_env, minimal_env_unset};

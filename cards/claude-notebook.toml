@@ -1,0 +1,77 @@
+harness = "claude-notebook"
+binary = "claude"
+launcher = "ssh"
+version = "Claude Code on the notebook over ssh (same CLI)"
+headless = "ssh notebook-host \"cd {workdir} && env -u CLAUDE_CONFIG_DIR timeout {timeout_s} claude -p --dangerously-skip-permissions --output-format json --model {model}\" (brief on stdin; never in argv)"
+model_flag = "--model"
+list_models = "none"
+permissions_flag = "--dangerously-skip-permissions"
+environment = ["CLAUDE_CONFIG_DIR"]
+login = "Notebook account is already signed in on that host; `cai` never holds its credentials."
+quota_reading = "none"
+notes = "Started over ssh with env -u CLAUDE_CONFIG_DIR so the notebook account config is used. Binary is the launcher name `ssh`; the remote command runs `claude`. Host name is supplied by the operator environment, never recorded in the journal."
+review_only = false
+maker = "anthropic"
+
+env_unset = ["CLAUDE_CONFIG_DIR"]
+
+[[launches]]
+id = "claude-notebook-ssh"
+maker = "anthropic"
+argv = ["ssh", "{host}", "cd {remote_workdir}/repo && env -u CLAUDE_CONFIG_DIR timeout {timeout_s} claude -p --dangerously-skip-permissions --output-format json --model {model}"]
+brief_via = "stdin"
+output = "claude-json"
+timeout_secs = 1800
+
+[launches.remote]
+host = "notebook-host"
+remote_workdir = "/tmp/cai-review/{order_id}"
+prepare_argv = ["ssh", "{host}", "mkdir -p {remote_workdir}"]
+bundle_argv = ["git", "-C", "{workdir}", "bundle", "create", "{bundle_file}", "HEAD"]
+copy_argv = ["scp", "{bundle_file}", "{host}:{remote_workdir}/snapshot.bundle"]
+unpack_argv = ["ssh", "{host}", "git clone {remote_workdir}/snapshot.bundle {remote_workdir}/repo"]
+fetch_argv = ["scp", "{host}:{remote_workdir}/repo/verdict.json", "{workdir}/verdict.json"]
+cleanup_argv = ["ssh", "{host}", "rm -rf {remote_workdir}"]
+
+[usage]
+tokens = "usage.input_tokens / usage.output_tokens when the harness reports them"
+cost = "total_cost_usd when the harness reports it"
+
+[output]
+flag = "--output-format json"
+final_text = "unverified"
+input_tokens = "unverified"
+output_tokens = "unverified"
+cache_tokens = "unverified"
+cost = "unverified"
+duration = "unverified"
+error_kind = "unverified"
+
+[exit_codes]
+headless_run = "unverified"
+
+[origin]
+binary = "unverified"
+version = "unverified"
+headless = "unverified"
+model_flag = "unverified"
+list_models = "unverified"
+permissions_flag = "unverified"
+environment = "unverified"
+login = "unverified"
+quota_reading = "unverified"
+notes = "unverified"
+
+[origin.output]
+flag = "unverified"
+final_text = "unverified"
+input_tokens = "unverified"
+output_tokens = "unverified"
+cache_tokens = "unverified"
+cost = "unverified"
+duration = "unverified"
+error_kind = "unverified"
+
+[origin.exit_codes]
+headless_run = "unverified"
+

@@ -1,0 +1,69 @@
+harness = "claude"
+binary = "claude"
+version = "2.1.352 (Claude Code)"
+headless = "cd {workdir} && timeout {timeout_s} claude -p \"Do the task in {brief_file}\" --model {model} --output-format json --permission-mode bypassPermissions --no-session-persistence"
+model_flag = "--model"
+list_models = "none"
+permissions_flag = "--permission-mode <mode> (acceptEdits|auto|bypassPermissions|manual|dontAsk|plan); also --dangerously-skip-permissions, --allow-dangerously-skip-permissions, --permission-prompts <host|none>"
+environment = [
+  "ANTHROPIC_API_KEY",
+  "CLAUDE_CODE_SIMPLE",
+  "CLAUDE_CODE_SAFE_MODE",
+]
+login = "Owner runs `claude auth login` (--claudeai default, --console, --sso) or `claude setup-token` (requires Claude subscription); check status via `claude auth status`."
+quota_reading = "none"
+notes = "Resolves as `claude` on PATH. Flags and the three listed env vars are read from `claude --help`, `claude auth --help`, and `claude auth login --help`. Wrapper scripts also pass additional env vars (`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_*_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CONFIG_DIR`, `NODE_EXTRA_CA_CERTS`) which are not documented in `claude --help` (unverified there). `--bare` disables OAuth/keychain and requires ANTHROPIC_API_KEY or apiKeyHelper. No native --cwd or --timeout flag in --help. Headless command was not executed against a model; exact headless invocation, JSON field names, and exit codes are unverified."
+
+maker = "anthropic"
+env_unset = ["CLAUDE_CONFIG_DIR"]
+
+[[launches]]
+id = "claude-local"
+maker = "anthropic"
+argv = ["claude", "-p", "--dangerously-skip-permissions", "--output-format", "json", "--model", "{model}"]
+brief_via = "stdin"
+output = "claude-json"
+timeout_secs = 1800
+
+[usage]
+tokens = "usage.input_tokens / usage.output_tokens when the harness reports them"
+cost = "total_cost_usd when the harness reports it"
+
+[output]
+flag = "--output-format json"
+final_text = "unverified"
+input_tokens = "unverified"
+output_tokens = "unverified"
+cache_tokens = "unverified"
+cost = "unverified"
+duration = "unverified"
+error_kind = "unverified"
+
+[exit_codes]
+headless_run = "unverified (not documented in claude --help)"
+
+[origin]
+binary = "read"
+version = "read"
+headless = "unverified"
+model_flag = "read"
+list_models = "read"
+permissions_flag = "read"
+environment = "read"
+login = "read"
+quota_reading = "read"
+notes = "read"
+
+[origin.output]
+flag = "read"
+final_text = "unverified"
+input_tokens = "unverified"
+output_tokens = "unverified"
+cache_tokens = "unverified"
+cost = "unverified"
+duration = "unverified"
+error_kind = "unverified"
+
+[origin.exit_codes]
+headless_run = "unverified"
+

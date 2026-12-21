@@ -1,0 +1,703 @@
+//! Run a command with a minimal environment, sanitized `PATH`, optional stdin file (so briefs
+//! never enter argv), and a process-group timeout kill.
+
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use wait_timeout::ChildExt;
+
+/// Environment variables inherited by child processes. Everything else (API keys, tokens,
+/// cookies, proxy overrides) is dropped via `env_clear()`.
+pub const ALLOWED_ENV: &[&str] = &[
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "TZ",
+    "TERM",
+    "TMPDIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "XDG_RUNTIME_DIR",
+    "RUSTUP_HOME",
+    "CARGO_HOME",
+];
+
+/// What a finished (or killed) command left behind.
+#[derive(Debug, Clone)]
+pub struct Outcome {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+    pub seconds: f64,
+}
+
+impl Outcome {
+    pub fn success(&self) -> bool {
+        !self.timed_out && self.code == Some(0)
+    }
+}
+
+/// Outcome of running an admitted harness with signal forwarding and process-group tracking.
+#[derive(Debug, Clone)]
+pub enum HarnessOutcome {
+    Completed(Outcome),
+    Interrupted { signal: i32, seconds: f64 },
+}
+
+/// Settings of one run.
+#[derive(Debug, Clone)]
+pub struct Spec<'a> {
+    pub argv: &'a [String],
+    pub cwd: Option<&'a Path>,
+    pub timeout: Duration,
+    /// Extra environment entries passed explicitly (added on top of the minimal allowlist).
+    pub env: &'a [(String, String)],
+    /// Environment names removed from the child environment (e.g. CLAUDE_CONFIG_DIR).
+    pub env_unset: &'a [String],
+    /// Optional file attached directly to the child's stdin (otherwise stdin is `/dev/null`).
+    pub stdin_file: Option<&'a Path>,
+}
+
+/// Build a safe `PATH` by combining optional `extra` (`CAI_PATH`) in front of `old` (`PATH`).
+/// Splits on `:`, drops EVERY empty component and every non-absolute path (so `.`, leading `:`,
+/// trailing `:`, and interior `::` can never enter `PATH`), and deduplicates while preserving order.
+pub fn sanitize_path(extra: Option<&str>, old: Option<&str>) -> Option<String> {
+    let mut seen = HashSet::new();
+    let mut parts = Vec::new();
+    for raw in [extra, old].into_iter().flatten() {
+        for item in raw.split(':') {
+            let trimmed = item.trim();
+            if trimmed.is_empty() || !trimmed.starts_with('/') {
+                continue;
+            }
+            if seen.insert(trimmed) {
+                parts.push(trimmed);
+            }
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(":"))
+}
+
+/// Compute the minimal environment for a child process from a list of parent `(key, value)` pairs
+/// plus explicit `extra` overrides.
+pub fn minimal_env<I>(parent: I, extra: &[(String, String)]) -> Vec<(String, String)>
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    minimal_env_unset(parent, &[], extra)
+}
+
+/// Like [`minimal_env`], also removing every name in `unset`.
+pub fn minimal_env_unset<I>(
+    parent: I,
+    unset: &[String],
+    extra: &[(String, String)],
+) -> Vec<(String, String)>
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    let mut cai_path: Option<String> = None;
+    let mut old_path: Option<String> = None;
+    let mut out: Vec<(String, String)> = Vec::new();
+
+    for (k, v) in parent {
+        if k == "CAI_PATH" {
+            cai_path = Some(v);
+        } else if k == "PATH" {
+            old_path = Some(v);
+        } else if ALLOWED_ENV.contains(&k.as_str()) && !unset.iter().any(|u| u == &k) {
+            out.push((k, v));
+        }
+    }
+
+    if let Some(p) = sanitize_path(cai_path.as_deref(), old_path.as_deref()) {
+        out.push(("PATH".into(), p));
+    }
+
+    for (k, v) in extra {
+        if unset.iter().any(|u| u == k) {
+            continue;
+        }
+        if k == "PATH" {
+            if let Some(p) = sanitize_path(Some(v), None) {
+                out.retain(|(ek, _)| ek != "PATH");
+                out.push(("PATH".into(), p));
+            }
+            continue;
+        }
+        out.retain(|(ek, _)| ek != k);
+        out.push((k.clone(), v.clone()));
+    }
+    out
+}
+
+static RECEIVED_SIGNAL: AtomicI32 = AtomicI32::new(0);
+static ACTIVE_HARNESS_PGID: AtomicI32 = AtomicI32::new(0);
+
+struct SignalState {
+    active: usize,
+    prev_sigint: Option<libc::sigaction>,
+    prev_sigterm: Option<libc::sigaction>,
+}
+
+impl SignalState {
+    const fn new() -> Self {
+        Self {
+            active: 0,
+            prev_sigint: None,
+            prev_sigterm: None,
+        }
+    }
+}
+
+static SIGNAL_STATE: Mutex<SignalState> = Mutex::new(SignalState::new());
+
+extern "C" fn handle_termination_signal(sig: libc::c_int) {
+    let _ = RECEIVED_SIGNAL.compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
+    let pgid = ACTIVE_HARNESS_PGID.load(Ordering::SeqCst);
+    if pgid > 1 {
+        unsafe {
+            libc::kill(-pgid, sig);
+        }
+    }
+}
+
+/// RAII guard keeping the SIGINT/SIGTERM handlers installed. Held across BOTH the harness
+/// and the gate (`run_harness` + `grade_command_with_guard`): a signal during the gate is
+/// caught here, forwarded to the gate's process group, and surfaces as
+/// `HarnessOutcome::Interrupted` instead of killing `cai` with no journal line.
+pub struct SignalGuard;
+
+impl SignalGuard {
+    /// Install (reference-counted) the termination handlers; pair with [`SignalGuard::take_signal`]
+    /// polling or [`run`] under [`SignalGuard::keep_across`].
+    pub fn install() -> Result<Self> {
+        let mut state = SIGNAL_STATE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.active == 0 {
+            RECEIVED_SIGNAL.store(0, Ordering::SeqCst);
+            let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+            action.sa_sigaction = handle_termination_signal as *const () as usize;
+            action.sa_flags = 0;
+            unsafe {
+                libc::sigemptyset(&mut action.sa_mask);
+            }
+            let mut prev_int: libc::sigaction = unsafe { std::mem::zeroed() };
+            if unsafe { libc::sigaction(libc::SIGINT, &action, &mut prev_int) } != 0 {
+                return Err(std::io::Error::last_os_error())
+                    .context("cannot install SIGINT handler");
+            }
+            let mut prev_term: libc::sigaction = unsafe { std::mem::zeroed() };
+            if unsafe { libc::sigaction(libc::SIGTERM, &action, &mut prev_term) } != 0 {
+                let err = std::io::Error::last_os_error();
+                unsafe {
+                    libc::sigaction(libc::SIGINT, &prev_int, std::ptr::null_mut());
+                }
+                return Err(err).context("cannot install SIGTERM handler");
+            }
+            state.prev_sigint = Some(prev_int);
+            state.prev_sigterm = Some(prev_term);
+        }
+        state.active += 1;
+        Ok(Self)
+    }
+}
+
+/// Signal pending for the currently running child, if any (0 = none). The handler both
+/// records it and forwards it to the active child process group.
+pub fn pending_signal() -> i32 {
+    RECEIVED_SIGNAL.load(Ordering::SeqCst)
+}
+
+impl SignalGuard {
+    /// Take the pending signal (and clear it), for callers holding a guard across a phase
+    /// (harness then gate) that poll between phases.
+    pub fn take_signal() -> i32 {
+        RECEIVED_SIGNAL.swap(0, Ordering::SeqCst)
+    }
+}
+
+impl Drop for SignalGuard {
+    fn drop(&mut self) {
+        let mut state = SIGNAL_STATE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.active = state.active.saturating_sub(1);
+        if state.active == 0 {
+            if let Some(prev) = state.prev_sigint.take() {
+                unsafe {
+                    libc::sigaction(libc::SIGINT, &prev, std::ptr::null_mut());
+                }
+            }
+            if let Some(prev) = state.prev_sigterm.take() {
+                unsafe {
+                    libc::sigaction(libc::SIGTERM, &prev, std::ptr::null_mut());
+                }
+            }
+            RECEIVED_SIGNAL.store(0, Ordering::SeqCst);
+        }
+    }
+}
+
+struct ActivePgidGuard {
+    pgid: i32,
+}
+
+impl ActivePgidGuard {
+    fn new(pgid: u32) -> Self {
+        let raw = i32::try_from(pgid).unwrap_or(0);
+        if raw > 1 {
+            ACTIVE_HARNESS_PGID.store(raw, Ordering::SeqCst);
+        }
+        Self { pgid: raw }
+    }
+}
+
+impl Drop for ActivePgidGuard {
+    fn drop(&mut self) {
+        if self.pgid > 1 {
+            let _ = ACTIVE_HARNESS_PGID.compare_exchange(
+                self.pgid,
+                0,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+        }
+    }
+}
+
+fn spawn_command(spec: &Spec) -> Result<Child> {
+    let Some((program, args)) = spec.argv.split_first() else {
+        bail!("empty command");
+    };
+    let stdin = match spec.stdin_file {
+        Some(path) => {
+            let f = File::open(path)
+                .with_context(|| format!("cannot open stdin file {}", path.display()))?;
+            Stdio::from(f)
+        }
+        None => Stdio::null(),
+    };
+
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env_clear();
+    let child_env = minimal_env_unset(std::env::vars(), spec.env_unset, spec.env);
+    cmd.envs(child_env);
+
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    #[cfg(target_os = "linux")]
+    {
+        let parent_pid = unsafe { libc::getpid() };
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut cmd, move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() != parent_pid {
+                    libc::_exit(128 + libc::SIGKILL);
+                }
+                Ok(())
+            });
+        }
+    }
+    if let Some(dir) = spec.cwd {
+        cmd.current_dir(dir);
+    }
+
+    cmd.spawn()
+        .with_context(|| format!("cannot start {program}"))
+}
+
+/// Run `spec` with a cleared environment (allowlist + sanitized `PATH` + `spec.env`).
+pub fn run(spec: &Spec) -> Result<Outcome> {
+    let start = Instant::now();
+    let mut child = spawn_command(spec)?;
+    let pid = child.id();
+    let out = drain(child.stdout.take());
+    let err = drain(child.stderr.take());
+    let (code, timed_out) = match child.wait_timeout(spec.timeout)? {
+        Some(status) => (status.code(), false),
+        None => {
+            kill_group(pid);
+            let _ = child.wait();
+            wait_group_dead(pid, Duration::from_millis(500));
+            (None, true)
+        }
+    };
+    let stdout = out.join().unwrap_or_default();
+    let stderr = err.join().unwrap_or_default();
+    Ok(Outcome {
+        code,
+        stdout,
+        stderr,
+        timed_out,
+        seconds: start.elapsed().as_secs_f64(),
+    })
+}
+
+/// Run an admitted harness in its own process group with parent-death signal (on Linux), calling
+/// `on_spawn(pgid)` immediately after spawn so the caller can record `pgid` in the reservation,
+/// forwarding `SIGINT` and `SIGTERM` to the harness's process group and waiting for it, and
+/// preserving the process-group timeout kill.
+pub fn run_harness<F>(spec: &Spec, on_spawn: F) -> Result<HarnessOutcome>
+where
+    F: FnOnce(u32) -> Result<()>,
+{
+    run_interruptible(spec, on_spawn)
+}
+
+/// Like [`run`], but guarded by `SignalGuard` and `ActivePgidGuard`: `SIGINT`/`SIGTERM` is
+/// forwarded immediately to the child's process group, kills the group within a short grace
+/// window if it ignores the signal, and returns `HarnessOutcome::Interrupted` instead of
+/// hanging until `spec.timeout`. Used for gates and interruptible transport steps.
+pub fn run_guarded(spec: &Spec) -> Result<HarnessOutcome> {
+    run_interruptible(spec, |_| Ok(()))
+}
+
+fn run_interruptible<F>(spec: &Spec, on_spawn: F) -> Result<HarnessOutcome>
+where
+    F: FnOnce(u32) -> Result<()>,
+{
+    let _sig_guard = SignalGuard::install()?;
+    let early_sig = RECEIVED_SIGNAL.load(Ordering::SeqCst);
+    if early_sig != 0 {
+        return Ok(HarnessOutcome::Interrupted {
+            signal: early_sig,
+            seconds: 0.0,
+        });
+    }
+
+    let start = Instant::now();
+    let mut child = spawn_command(spec)?;
+    let pid = child.id();
+    let _pgid_guard = ActivePgidGuard::new(pid);
+
+    if let Err(err) = on_spawn(pid) {
+        kill_group(pid);
+        let _ = child.wait();
+        wait_group_dead(pid, Duration::from_millis(500));
+        return Err(err);
+    }
+
+    let out = drain(child.stdout.take());
+    let err = drain(child.stderr.take());
+
+    // Start the timeout budget after `on_spawn` finishes so lock contention while attaching
+    // the harness pgid never steals the child's execution budget.
+    let deadline = Instant::now() + spec.timeout;
+    let mut forwarded_sig: Option<i32> = None;
+    let mut sig_deadline: Option<Instant> = None;
+
+    let finish_exited = |status: std::process::ExitStatus,
+                         forwarded_sig: &mut Option<i32>,
+                         out: thread::JoinHandle<String>,
+                         err: thread::JoinHandle<String>|
+     -> HarnessOutcome {
+        let final_sig = RECEIVED_SIGNAL.load(Ordering::SeqCst);
+        if final_sig != 0 && forwarded_sig.is_none() {
+            *forwarded_sig = Some(final_sig);
+            send_signal_to_group(pid, final_sig);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if let Some(sig) = *forwarded_sig {
+            ensure_group_dead(pid, remaining.min(Duration::from_secs(1)));
+            let _ = out.join();
+            let _ = err.join();
+            return HarnessOutcome::Interrupted {
+                signal: sig,
+                seconds: start.elapsed().as_secs_f64(),
+            };
+        }
+        ensure_group_dead(pid, Duration::ZERO);
+        let stdout = out.join().unwrap_or_default();
+        let stderr = err.join().unwrap_or_default();
+        HarnessOutcome::Completed(Outcome {
+            code: status.code(),
+            stdout,
+            stderr,
+            timed_out: false,
+            seconds: start.elapsed().as_secs_f64(),
+        })
+    };
+
+    loop {
+        let sig = RECEIVED_SIGNAL.load(Ordering::SeqCst);
+        if sig != 0 && forwarded_sig.is_none() {
+            forwarded_sig = Some(sig);
+            sig_deadline = Some(deadline.min(Instant::now() + Duration::from_secs(2)));
+            send_signal_to_group(pid, sig);
+        }
+
+        // If the child has already exited and no signal was raised, reap it before checking
+        // the deadline so a completed run is never misreported as timed_out.
+        if forwarded_sig.is_none()
+            && RECEIVED_SIGNAL.load(Ordering::SeqCst) == 0
+            && let Some(status) = child.try_wait()?
+        {
+            return Ok(finish_exited(status, &mut forwarded_sig, out, err));
+        }
+
+        let now = Instant::now();
+        let eff_deadline = sig_deadline.unwrap_or(deadline);
+        if now >= eff_deadline {
+            kill_group(pid);
+            let _ = child.wait();
+            wait_group_dead(pid, Duration::from_millis(500));
+            let stdout = out.join().unwrap_or_default();
+            let stderr = err.join().unwrap_or_default();
+            let seconds = start.elapsed().as_secs_f64();
+            if let Some(sig) = forwarded_sig {
+                return Ok(HarnessOutcome::Interrupted {
+                    signal: sig,
+                    seconds,
+                });
+            }
+            return Ok(HarnessOutcome::Completed(Outcome {
+                code: None,
+                stdout,
+                stderr,
+                timed_out: true,
+                seconds,
+            }));
+        }
+
+        let slice = (eff_deadline - now).min(Duration::from_millis(25));
+        if let Some(status) = child.wait_timeout(slice)? {
+            return Ok(finish_exited(status, &mut forwarded_sig, out, err));
+        }
+    }
+}
+
+fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<String> {
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    })
+}
+
+fn send_signal_to_group(pid: u32, sig: i32) {
+    if pid <= 1 || pid > i32::MAX as u32 {
+        return;
+    }
+    unsafe {
+        libc::kill(-(pid as libc::pid_t), sig);
+    }
+}
+
+fn kill_group(pid: u32) {
+    if pid <= 1 || pid > i32::MAX as u32 {
+        return;
+    }
+    use nix::sys::signal::{Signal, killpg};
+    use nix::unistd::Pid;
+    let _ = killpg(Pid::from_raw(pid as i32), Signal::SIGKILL);
+}
+
+fn is_pgid_alive(pgid: u32) -> bool {
+    if pgid <= 1 || pgid > i32::MAX as u32 {
+        return false;
+    }
+    let rc = unsafe { libc::kill(-(pgid as libc::pid_t), 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+fn wait_group_dead(pgid: u32, max_wait: Duration) {
+    let deadline = Instant::now() + max_wait;
+    while is_pgid_alive(pgid) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn ensure_group_dead(pgid: u32, grace: Duration) {
+    if !is_pgid_alive(pgid) {
+        return;
+    }
+    if !grace.is_zero() {
+        wait_group_dead(pgid, grace);
+    }
+    if is_pgid_alive(pgid) {
+        kill_group(pgid);
+        wait_group_dead(pgid, Duration::from_millis(500));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn sh(script: &str, secs: u64) -> Outcome {
+        let argv = vec!["sh".to_string(), "-c".into(), script.into()];
+        run(&Spec {
+            argv: &argv,
+            cwd: None,
+            timeout: Duration::from_secs(secs),
+            env: &[],
+            env_unset: &[],
+            stdin_file: None,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn captures_output_and_exit_code() {
+        let o = sh("echo out; echo err >&2; exit 3", 10);
+        assert_eq!(o.code, Some(3));
+        assert_eq!(o.stdout, "out\n");
+        assert_eq!(o.stderr, "err\n");
+        assert!(!o.success());
+    }
+
+    #[test]
+    fn a_timeout_kills_the_command_and_its_children() {
+        let o = sh("sleep 30 & sleep 30", 1);
+        assert!(o.timed_out);
+        assert!(o.seconds < 10.0);
+    }
+
+    #[test]
+    fn a_missing_program_is_an_error() {
+        let argv = vec!["cai-no-such-program".to_string()];
+        let r = run(&Spec {
+            argv: &argv,
+            cwd: None,
+            timeout: Duration::from_secs(1),
+            env: &[],
+            env_unset: &[],
+            stdin_file: None,
+        });
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn sanitize_path_removes_empty_and_relative_components() {
+        assert_eq!(sanitize_path(None, None), None);
+        assert_eq!(sanitize_path(Some(":::"), Some("")), None);
+        assert_eq!(
+            sanitize_path(Some(":/tools::rel:/tools:"), Some(":/usr/bin::.:/bin:")),
+            Some("/tools:/usr/bin:/bin".into())
+        );
+    }
+
+    #[test]
+    fn minimal_env_drops_secrets_and_proxies() {
+        let parent = vec![
+            ("HOME".into(), "/home/u".into()),
+            ("ANTHROPIC_API_KEY".into(), "sk-secret".into()),
+            ("HTTP_PROXY".into(), "http://evil".into()),
+            ("CAI_PATH".into(), "/opt/bin::.".into()),
+            ("PATH".into(), ":/usr/bin::/bin".into()),
+        ];
+        let env = minimal_env(parent, &[("FOO".into(), "bar".into())]);
+        assert!(env.iter().any(|(k, v)| k == "HOME" && v == "/home/u"));
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "PATH" && v == "/opt/bin:/usr/bin:/bin")
+        );
+        assert!(env.iter().any(|(k, v)| k == "FOO" && v == "bar"));
+        assert!(!env.iter().any(|(k, _)| k == "ANTHROPIC_API_KEY"));
+        assert!(!env.iter().any(|(k, _)| k == "HTTP_PROXY"));
+    }
+
+    #[test]
+    fn child_does_not_inherit_parent_secret_env() {
+        // Test directly with a non-shell binary (`env`) so shell builtins like SHLVL/PWD do not
+        // confuse the check.
+        let argv = vec!["env".to_string()];
+        let o = run(&Spec {
+            argv: &argv,
+            cwd: None,
+            timeout: Duration::from_secs(10),
+            env: &[],
+            env_unset: &[],
+            stdin_file: None,
+        })
+        .unwrap();
+        assert!(o.success());
+        for line in o.stdout.lines() {
+            let key = line.split('=').next().unwrap_or("");
+            assert!(
+                ALLOWED_ENV.contains(&key) || key == "PATH",
+                "unexpected inherited env key: {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn stdin_file_delivers_brief_without_putting_it_in_argv() {
+        let dir = tempfile::tempdir().unwrap();
+        let brief = dir.path().join("brief.txt");
+        let mut f = File::create(&brief).unwrap();
+        writeln!(f, "secret brief contents").unwrap();
+        let argv = vec!["cat".to_string()];
+        let o = run(&Spec {
+            argv: &argv,
+            cwd: None,
+            timeout: Duration::from_secs(5),
+            env: &[],
+            env_unset: &[],
+            stdin_file: Some(&brief),
+        })
+        .unwrap();
+        assert!(o.success());
+        assert_eq!(o.stdout, "secret brief contents\n");
+    }
+
+    #[test]
+    fn completed_child_is_not_marked_timed_out_after_slow_on_spawn() {
+        let argv = vec!["sh".to_string(), "-c".into(), "printf ok".into()];
+        let outcome = run_harness(
+            &Spec {
+                argv: &argv,
+                cwd: None,
+                timeout: Duration::from_millis(150),
+                env: &[],
+                env_unset: &[],
+                stdin_file: None,
+            },
+            |_pgid| {
+                thread::sleep(Duration::from_millis(250));
+                Ok(())
+            },
+        )
+        .unwrap();
+        match outcome {
+            HarnessOutcome::Completed(out) => {
+                assert!(
+                    !out.timed_out && out.code == Some(0),
+                    "expected clean completion, got timed_out={} code={:?}",
+                    out.timed_out,
+                    out.code
+                );
+                assert_eq!(out.stdout, "ok");
+            }
+            HarnessOutcome::Interrupted { signal, .. } => {
+                panic!("unexpected interruption by signal {signal}");
+            }
+        }
+    }
+}

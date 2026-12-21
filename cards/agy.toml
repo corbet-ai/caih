@@ -1,0 +1,208 @@
+harness = "agy"
+binary = "agy"
+version = "1.6.0"
+headless = "cd {workdir} && timeout {timeout_s} agy --print \"Do the task in {brief_file}\" --model {model} --output-format json --dangerously-skip-permissions --print-timeout {timeout_s}s"
+model_flag = "--model"
+list_models = "agy models"
+permissions_flag = "--dangerously-skip-permissions (auto-approve all tool permission requests without prompting); also --mode <accept-edits|auto|plan> and --sandbox"
+environment = []
+login = "Owner runs `agy login` (supports `--no-browser`) or `agy logout`; check status via `agy login --status`."
+quota_reading = "agy usage (supports --json or --output-format <text|json|stream-json>)"
+notes = "Resolves as `agy` on PATH. `agy models` and `agy usage` exist per `agy --help` and `agy usage --help`. Supports native `--print-timeout` (default 0s), `--effort`, `--add-dir`, `--no-server`/`--server`, `--json-schema`. No environment variables or print-mode exit codes are documented in `agy --help`. Headless command was composed from `--help` flags and not executed against a model; exact headless invocation, JSON field names, print-mode exit codes, and any undocumented env vars are unverified."
+
+[[launches]]
+id = "agy-neon-team"
+maker = "google"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "gemini-pro-orchestrator-neon", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "agy-neon"
+maker = "google"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "gemini-4-neon-medium", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "agy-neon-high"
+maker = "google"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "gemini-4-neon-high", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "agy-neon-xhigh"
+maker = "google"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "gemini-4-neon-xhigh", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "agy-hydrogen-low"
+maker = "google"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "gemini-4-hydrogen-low", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "agy-hydrogen"
+maker = "google"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "gemini-4-hydrogen-medium", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "agy-hydrogen-high"
+maker = "google"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "gemini-4-hydrogen-high", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "agy-hydrogen-xhigh"
+maker = "google"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "gemini-4-hydrogen-xhigh", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "agy-carbon-medium"
+maker = "google"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "gemini-4-carbon-medium", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "agy-carbon-high"
+maker = "google"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "gemini-4-carbon-high", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "agy-helium-low"
+maker = "google"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "gemini-helium-low", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "agy-helium-medium"
+maker = "google"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "gemini-helium-medium", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "agy-helium-high"
+maker = "google"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "gemini-helium-high", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "agy-helium-xhigh"
+maker = "google"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "gemini-helium-xhigh", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "agy-claude-sonnet-low"
+maker = "anthropic"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "claude-sonnet-5-5-low", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "agy-claude-sonnet"
+maker = "anthropic"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "claude-sonnet-5-5-medium", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "agy-claude-opus-low"
+maker = "anthropic"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "claude-opus-5-5-low", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "agy-claude-opus-medium"
+maker = "anthropic"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "claude-opus-5-5-medium", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[[launches]]
+id = "agy-claude-opus"
+maker = "anthropic"
+argv = ["agy", "-p", "Read the brief file {brief_file} and carry out the task described there.", "--model", "claude-opus-5-5-high", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
+[usage]
+tokens = "usage.input_tokens / usage.output_tokens when the harness reports them"
+cost = "none reported by this harness"
+
+[output]
+flag = "--output-format json (for print mode; choices: text, json, stream-json)"
+final_text = "unverified"
+input_tokens = "unverified"
+output_tokens = "unverified"
+cache_tokens = "unverified"
+cost = "unverified"
+duration = "unverified"
+error_kind = "unverified"
+
+[exit_codes]
+login_status = "0=signed in, 1=not signed in (`agy login --status`)"
+headless_run = "unverified (not documented in agy --help)"
+
+[origin]
+binary = "read"
+version = "read"
+headless = "unverified"
+model_flag = "read"
+list_models = "read"
+permissions_flag = "read"
+environment = "unverified"
+login = "read"
+quota_reading = "read"
+notes = "read"
+
+[origin.output]
+flag = "read"
+final_text = "unverified"
+input_tokens = "unverified"
+output_tokens = "unverified"
+cache_tokens = "unverified"
+cost = "unverified"
+duration = "unverified"
+error_kind = "unverified"
+
+[origin.exit_codes]
+login_status = "read"
+headless_run = "unverified"
+

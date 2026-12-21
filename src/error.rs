@@ -1,0 +1,292 @@
+//! Structured error classification: fixed enum kinds plus optional exit code or unparsable byte
+//! length. Never carries free text from a harness, observer, or model.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::proc::Outcome;
+
+/// Closed set of error categories recorded in JSONL logs, observation caches, and stdout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorKind {
+    StartFailed,
+    TimedOut,
+    NonZeroExit,
+    KilledBySignal,
+    RateLimit,
+    PaymentRequired,
+    QuotaExceeded,
+    AuthError,
+    NetworkError,
+    HarnessError,
+    Unparsable,
+    GateFailed,
+    GateTimedOut,
+    GateStartFailed,
+    ObserverMissingBinary,
+    ObserverMisconfigured,
+    ObserverTaskFailed,
+    ObserverProviderMissing,
+    ObserverGroupMissing,
+    ObserverProviderError,
+    ObserverRefreshFailed,
+}
+
+impl ErrorKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ErrorKind::StartFailed => "start_failed",
+            ErrorKind::TimedOut => "timed_out",
+            ErrorKind::NonZeroExit => "non_zero_exit",
+            ErrorKind::KilledBySignal => "killed_by_signal",
+            ErrorKind::RateLimit => "rate_limit",
+            ErrorKind::PaymentRequired => "payment_required",
+            ErrorKind::QuotaExceeded => "quota_exceeded",
+            ErrorKind::AuthError => "auth_error",
+            ErrorKind::NetworkError => "network_error",
+            ErrorKind::HarnessError => "harness_error",
+            ErrorKind::Unparsable => "unparsable",
+            ErrorKind::GateFailed => "gate_failed",
+            ErrorKind::GateTimedOut => "gate_timed_out",
+            ErrorKind::GateStartFailed => "gate_start_failed",
+            ErrorKind::ObserverMissingBinary => "observer_missing_binary",
+            ErrorKind::ObserverMisconfigured => "observer_misconfigured",
+            ErrorKind::ObserverTaskFailed => "observer_task_failed",
+            ErrorKind::ObserverProviderMissing => "observer_provider_missing",
+            ErrorKind::ObserverGroupMissing => "observer_group_missing",
+            ErrorKind::ObserverProviderError => "observer_provider_error",
+            ErrorKind::ObserverRefreshFailed => "observer_refresh_failed",
+        }
+    }
+
+    pub fn is_specific(self) -> bool {
+        matches!(
+            self,
+            ErrorKind::RateLimit
+                | ErrorKind::PaymentRequired
+                | ErrorKind::QuotaExceeded
+                | ErrorKind::AuthError
+                | ErrorKind::NetworkError
+        )
+    }
+
+    /// True when the source reported that this offer is exhausted or rate-limited right now.
+    pub fn is_exhaustion(self) -> bool {
+        matches!(
+            self,
+            ErrorKind::QuotaExceeded | ErrorKind::RateLimit | ErrorKind::PaymentRequired
+        )
+    }
+}
+
+impl fmt::Display for ErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Structured error record: enum kind plus optional process exit code or unparsable byte length.
+/// Contains no string fields by construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorInfo {
+    pub kind: ErrorKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<usize>,
+}
+
+impl ErrorInfo {
+    pub const fn new(kind: ErrorKind) -> Self {
+        Self {
+            kind,
+            exit_code: None,
+            length: None,
+        }
+    }
+
+    pub const fn with_exit_code(kind: ErrorKind, exit_code: Option<i32>) -> Self {
+        Self {
+            kind,
+            exit_code,
+            length: None,
+        }
+    }
+
+    pub const fn unparsable(length: usize) -> Self {
+        Self {
+            kind: ErrorKind::Unparsable,
+            exit_code: None,
+            length: Some(length),
+        }
+    }
+}
+
+impl fmt::Display for ErrorInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.kind.as_str())?;
+        if let Some(code) = self.exit_code {
+            write!(f, " (exit {code})")?;
+        }
+        if let Some(len) = self.length {
+            write!(f, " (len={len})")?;
+        }
+        Ok(())
+    }
+}
+
+/// Map a numeric status/error code to a specific `ErrorKind` when recognized.
+pub fn classify_http_code(code: u64) -> Option<ErrorKind> {
+    match code {
+        429 => Some(ErrorKind::RateLimit),
+        402 => Some(ErrorKind::PaymentRequired),
+        401 | 403 => Some(ErrorKind::AuthError),
+        _ => None,
+    }
+}
+
+/// Inspect raw text ONLY to classify it into a fixed `ErrorKind`. Never returns any slice of
+/// `text`.
+pub fn classify_text_kind(text: &str) -> Option<ErrorKind> {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("connection refused")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("dns")
+        || lower.contains("network")
+    {
+        Some(ErrorKind::NetworkError)
+    } else if lower.contains("429")
+        || lower.contains("rate limit")
+        || lower.contains("rate_limit")
+        || lower.contains("too many requests")
+        || lower.contains("overloaded")
+    {
+        Some(ErrorKind::RateLimit)
+    } else if lower.contains("402")
+        || lower.contains("payment required")
+        || lower.contains("insufficient balance")
+        || lower.contains("no balance")
+    {
+        Some(ErrorKind::PaymentRequired)
+    } else if lower.contains("provider.quota")
+        || lower.contains("quota")
+        || lower.contains("usage limit")
+        || lower.contains("limit reached")
+        || lower.contains("resource_exhausted")
+        || lower.contains("insufficient_quota")
+        || lower.contains("out of credits")
+        || lower.contains("credit limit")
+        || lower.contains("daily limit")
+        || lower.contains("weekly limit")
+        || lower.contains("5-hour limit")
+        || lower.contains("five-hour limit")
+        || lower.contains("exhausted")
+        || lower.contains("refused")
+    {
+        Some(ErrorKind::QuotaExceeded)
+    } else if lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("unauthorized")
+        || lower.contains("forbidden")
+        || lower.contains("invalid api key")
+        || lower.contains("authentication")
+    {
+        Some(ErrorKind::AuthError)
+    } else {
+        None
+    }
+}
+
+/// Classify a non-zero exit (or signal kill) + stderr into a fixed `ErrorInfo`.
+pub fn classify_exit(code: Option<i32>, stderr: &str) -> ErrorInfo {
+    if let Some(kind) = classify_text_kind(stderr) {
+        return ErrorInfo::with_exit_code(kind, code);
+    }
+    match code {
+        Some(c) => ErrorInfo::with_exit_code(ErrorKind::NonZeroExit, Some(c)),
+        None => ErrorInfo::new(ErrorKind::KilledBySignal),
+    }
+}
+
+/// Combine subprocess outcome and parsed harness error into a single structured `ErrorInfo`.
+pub fn classify_outcome(out: &Outcome, parsed_error: Option<ErrorInfo>) -> Option<ErrorInfo> {
+    if out.timed_out {
+        return Some(ErrorInfo::new(ErrorKind::TimedOut));
+    }
+    if out.code != Some(0) {
+        let exit_err = classify_exit(out.code, &out.stderr);
+        if exit_err.kind.is_specific() {
+            return Some(exit_err);
+        }
+        if let Some(pe) = parsed_error
+            && pe.kind.is_specific()
+        {
+            return Some(ErrorInfo::with_exit_code(pe.kind, out.code));
+        }
+        if let Some(stdout_kind) = classify_text_kind(&out.stdout) {
+            return Some(ErrorInfo::with_exit_code(stdout_kind, out.code));
+        }
+        return Some(exit_err);
+    }
+    parsed_error
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_exit_produces_only_enum_kind_and_exit_code() {
+        let e1 = classify_exit(
+            Some(1),
+            "HTTP 429 Authorization: Basic dXNlcjpwYXNz customtok_9999999",
+        );
+        assert_eq!(e1, ErrorInfo::with_exit_code(ErrorKind::RateLimit, Some(1)));
+        let serialized = serde_json::to_string(&e1).unwrap();
+        assert!(!serialized.contains("dXNlcjpwYXNz"));
+        assert!(!serialized.contains("customtok"));
+
+        let e2 = classify_exit(Some(2), "echoed brief SECRET_BRIEF_123 Basic dXNlcjpwYXNz");
+        assert_eq!(
+            e2,
+            ErrorInfo::with_exit_code(ErrorKind::NonZeroExit, Some(2))
+        );
+        assert_eq!(e2.to_string(), "non_zero_exit (exit 2)");
+
+        let e3 = classify_exit(None, "secret payload");
+        assert_eq!(e3, ErrorInfo::new(ErrorKind::KilledBySignal));
+    }
+
+    #[test]
+    fn unparsable_carries_length_only() {
+        let e = ErrorInfo::unparsable(42);
+        assert_eq!(
+            serde_json::to_value(e).unwrap(),
+            serde_json::json!({"kind": "unparsable", "length": 42})
+        );
+        assert_eq!(e.to_string(), "unparsable (len=42)");
+    }
+
+    #[test]
+    fn classifies_connection_refused_as_network_and_quota_refusal_as_exhaustion() {
+        assert_eq!(
+            classify_text_kind("connection refused by peer"),
+            Some(ErrorKind::NetworkError)
+        );
+        assert_eq!(
+            classify_text_kind("provider.quota exceeded"),
+            Some(ErrorKind::QuotaExceeded)
+        );
+        assert_eq!(
+            classify_text_kind("launcher refused: daily limit reached"),
+            Some(ErrorKind::QuotaExceeded)
+        );
+        assert!(ErrorKind::QuotaExceeded.is_exhaustion());
+        assert!(ErrorKind::RateLimit.is_exhaustion());
+        assert!(ErrorKind::PaymentRequired.is_exhaustion());
+        assert!(!ErrorKind::NetworkError.is_exhaustion());
+    }
+}

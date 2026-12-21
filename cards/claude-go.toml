@@ -1,0 +1,90 @@
+harness = "claude-go"
+binary = "claude-go"
+version = "launcher script (unversioned); wraps claude 2.1.352 (Claude Code)"
+headless = "cd {workdir} && timeout {timeout_s} claude-go --model {model} -- -p \"Do the task in {brief_file}\" --output-format json --permission-mode bypassPermissions --no-session-persistence"
+model_flag = "--model <ID> (launcher flag before --; defaults to CLAUDE_GO_MODEL or 'deepseek-v4.1-flash')"
+list_models = "none"
+permissions_flag = "passed after -- to claude: --permission-mode <mode> (acceptEdits|auto|bypassPermissions|manual|dontAsk|plan) or --dangerously-skip-permissions"
+environment = [
+  "CLAUDE_GO_NAME",
+  "CLAUDE_GO_MODEL",
+  "CLAUDE_GO_HOME",
+  "HOME",
+  "CLAUDE_CONFIG_DIR",
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_MODEL",
+  "ANTHROPIC_DEFAULT_OPUS_MODEL",
+  "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+  "ANTHROPIC_SMALL_FAST_MODEL",
+  "CLAUDE_CODE_SUBAGENT_MODEL",
+  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+]
+login = "Owner renews the OpenCode Go API key and stores it under api_key in a sops-encrypted secrets file; launcher decrypts it via sops at start and passes it via ANTHROPIC_AUTH_TOKEN."
+quota_reading = "none"
+notes = "Launcher must be on PATH or CAI_PATH. Points claude at https://opencode.ai/inference/go/anthropic with no LiteLLM hop. Uses isolated CLAUDE_CONFIG_DIR under $CLAUDE_GO_HOME/<name> (default $HOME/.local/state/claude-go/default), writes attribution-disabling settings via jq on every start, unsets ANTHROPIC_API_KEY, and execs `claude \"$@\"`. Requires sops, jq, and claude on PATH. Has no `models` subcommand in the script. Headless run was not executed against a model; exact headless invocation, JSON field names, and underlying claude exit codes are unverified."
+
+env_extra = ["CLAUDE_GO_NAME"]
+env_unset = ["ANTHROPIC_API_KEY"]
+
+[[launches]]
+id = "claude-go-deepseek"
+maker = "deepseek"
+argv = ["claude-go", "--model", "deepseek-v4.1-flash", "--", "-p", "--dangerously-skip-permissions", "--output-format", "json"]
+brief_via = "stdin"
+output = "claude-json"
+timeout_secs = 2400
+
+[[launches]]
+id = "claude-go-ember"
+maker = "muse"
+argv = ["claude-go", "--model", "muse-ember-1.1", "--", "-p", "--dangerously-skip-permissions", "--output-format", "json"]
+brief_via = "stdin"
+output = "claude-json"
+timeout_secs = 2400
+
+[usage]
+tokens = "usage.input_tokens / usage.output_tokens when the harness reports them"
+cost = "none reported by this harness"
+
+[output]
+flag = "--output-format json (passed after -- to claude)"
+final_text = "unverified"
+input_tokens = "unverified"
+output_tokens = "unverified"
+cache_tokens = "unverified"
+cost = "unverified"
+duration = "unverified"
+error_kind = "unverified"
+
+[exit_codes]
+launcher_secret_or_key_failed = "2 (sops decrypt failed or api_key empty)"
+headless_run = "unverified (delegated to exec claude)"
+
+[origin]
+binary = "read"
+version = "read"
+headless = "unverified"
+model_flag = "read"
+list_models = "read"
+permissions_flag = "read"
+environment = "read"
+login = "read"
+quota_reading = "read"
+notes = "read"
+
+[origin.output]
+flag = "read"
+final_text = "unverified"
+input_tokens = "unverified"
+output_tokens = "unverified"
+cache_tokens = "unverified"
+cost = "unverified"
+duration = "unverified"
+error_kind = "unverified"
+
+[origin.exit_codes]
+launcher_secret_or_key_failed = "read"
+headless_run = "unverified"
+

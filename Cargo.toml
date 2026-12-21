@@ -1,0 +1,20 @@
+[package]
+name = "cai-h"
+version = "0.1.0"
+edition = "2024"
+license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
+description = "Harnesses and safe subprocess execution, structured error classification, and output parsing"
+repository = "https://git.corbet.ch/corbet-ai/caih"
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+libc = "0.2.192"
+nix = { version = "0.32.0", default-features = false, features = ["signal"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "1.2.3"
+wait-timeout = "0.2.1"
+
+[dev-dependencies]
+tempfile = "3.27.0"

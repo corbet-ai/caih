@@ -1,0 +1,65 @@
+harness = "codex"
+binary = "codex"
+version = "OpenAI Codex CLI (Astra)"
+headless = "cd {workdir} && timeout {timeout_s} codex exec -m {model} --sandbox workspace-write --skip-git-repo-check --ephemeral - < {brief_file}"
+model_flag = "-m, --model"
+list_models = "none"
+permissions_flag = "--sandbox <mode>"
+environment = []
+login = "Owner signs in to the Codex account; `cai` never holds its credentials."
+quota_reading = "codexbar (provider codex)"
+notes = "Astra: review only, rare. Only the lead runs it. Never used for builds."
+rare = true
+review_only = true
+maker = "openai"
+
+[[launches]]
+id = "codex-astra"
+maker = "openai"
+argv = ["codex", "exec", "-m", "{model}", "--sandbox", "workspace-write", "--skip-git-repo-check", "--ephemeral", "-"]
+brief_via = "stdin"
+output = "text"
+timeout_secs = 1800
+
+[usage]
+tokens = "none read from this harness output"
+cost = "none read from this harness output"
+
+[output]
+flag = "text (codex exec prints the result on stdout)"
+final_text = "unverified"
+input_tokens = "unverified"
+output_tokens = "unverified"
+cache_tokens = "unverified"
+cost = "unverified"
+duration = "unverified"
+error_kind = "unverified"
+
+[exit_codes]
+headless_run = "unverified"
+
+[origin]
+binary = "unverified"
+version = "unverified"
+headless = "unverified"
+model_flag = "unverified"
+list_models = "unverified"
+permissions_flag = "unverified"
+environment = "unverified"
+login = "unverified"
+quota_reading = "unverified"
+notes = "unverified"
+
+[origin.output]
+flag = "unverified"
+final_text = "unverified"
+input_tokens = "unverified"
+output_tokens = "unverified"
+cache_tokens = "unverified"
+cost = "unverified"
+duration = "unverified"
+error_kind = "unverified"
+
+[origin.exit_codes]
+headless_run = "unverified"
+
