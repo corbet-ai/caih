@@ -130,6 +130,8 @@ fn default_timeout() -> u64 {
     1800
 }
 
+/// Read cards only through [`load_cards`], [`embedded_cards`] or [`read_card`]: deserialised
+/// directly, a field this version does not know is passed over without a word.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HarnessCard {
     /// The card's schema, `major.minor`; absent means `1.0`. A field added to cards is a
@@ -217,10 +219,15 @@ fn parse_card(text: &str) -> Result<(HarnessCard, Vec<String>)> {
     // The schema first: under another major, nothing else need mean what it says.
     let table: toml::Table = toml::from_str(text)?;
     if let Some(schema) = table.get("schema") {
+        // Digits only, as in the card schema file: `parse` alone would take a sign.
+        let number = |part: &str| {
+            let digits = part.bytes().all(|byte| byte.is_ascii_digit());
+            part.parse::<u64>().ok().filter(|_| digits)
+        };
         let version = schema.as_str().and_then(|s| {
             let (major, minor) = s.split_once('.')?;
-            minor.parse::<u64>().ok()?;
-            major.parse::<u64>().ok()
+            number(minor)?;
+            number(major)
         });
         match version {
             Some(SCHEMA_MAJOR) => {}

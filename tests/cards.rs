@@ -242,10 +242,14 @@ fn a_reader_that_starts_nothing_passes_over_an_added_field_and_names_it() {
 #[test]
 fn another_major_schema_and_a_value_not_understood_are_refused_by_name() {
     type Edit = fn(String) -> String;
-    let cases: [(Edit, &str); 4] = [
+    let cases: [(Edit, &str); 5] = [
         (|t| format!("schema = \"2.0\"\n{t}"), "card schema \"2.0\""),
         (|t| format!("schema = \"0.9\"\n{t}"), "card schema \"0.9\""),
         (|t| format!("schema = 1\n{t}"), "card schema 1 is not"),
+        (
+            |t| format!("schema = \"+1.0\"\n{t}"),
+            "card schema \"+1.0\"",
+        ),
         (
             |t| t.replacen("brief_via = \"stdin\"", "brief_via = \"carrier-pigeon\"", 1),
             "carrier-pigeon",
