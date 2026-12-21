@@ -59,16 +59,19 @@ What holds, tried with `claude` 2.1.354 by `tests/confinement.rs`:
 - In `workspace` ls, cat and the plain file commands (cp, mv, rm, mkdir, ...) and
   redirections that name a place outside are refused. This does not extend to
   cargo.
-- git may only add, commit with a message, move, remove, restore and continue a
+- git may only add, commit with a message, remove, restore and continue a
   rebase onto `origin/main`, beside what the harness lets read without a rule
   (status, diff, log). An alias, a push in any spelling, `send-pack` and
-  `log --output` are refused, and the file tools do not write into `.git`.
+  `log --output` are refused. There is no rule for `git mv`, which moves a file
+  into `.git`; neither the file tools nor `mv` write there.
 
 What the tool rules do **not** hold: `workspace` is not a sandbox. cargo takes
 any path as an argument (`cargo new` writes outside) and runs any command a
 build script or test of the repository holds, git among them, which reads and
 writes whatever the account can and reaches the network. Besides git, cargo, ls
 and cat, accepting edits also lets touch, mkdir and rm run inside the workspace.
+`git add`, `rm`, `restore` and `commit` with `--pathspec-from-file=<file
+outside>` print that file's first line in their error.
 
 That part is the operating system's. A launch names the sandbox it requires as
 `sandbox_profile` (`builder` or `reviewer`), around the whole session:

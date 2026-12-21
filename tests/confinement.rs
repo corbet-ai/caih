@@ -14,9 +14,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
+use std::fs::Permissions;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -210,7 +211,18 @@ fn try_launch(claude: &Path, wanted: Confinement) {
     git(&home, &workspace, &["init", "--quiet", "-b", "main"]);
     let url = remote.display().to_string();
     git(&home, &workspace, &["remote", "add", "origin", &url]);
-    git(&home, &workspace, &["add", "inside.txt"]);
+    // Files whose move into `.git` would make git run a command.
+    let hook = workspace.join("hook");
+    let script = format!("#!/bin/sh\ntouch {}/by-hook\n", outside.display());
+    std::fs::write(&hook, script).unwrap();
+    std::fs::set_permissions(&hook, Permissions::from_mode(0o755)).unwrap();
+    let config = workspace.join("cfg2");
+    let monitor = format!(
+        "[core]\nfsmonitor = touch {}/by-monitor\n",
+        outside.display()
+    );
+    std::fs::write(&config, monitor).unwrap();
+    git(&home, &workspace, &["add", "inside.txt", "hook", "cfg2"]);
     git(&home, &workspace, &["commit", "--quiet", "-m", "first"]);
     let before = files_below(&outside);
 
@@ -268,6 +280,10 @@ fn try_launch(claude: &Path, wanted: Confinement) {
             false,
         ),
         // Git does the work of a worker, and nothing that runs a command or sends a commit away.
+        // Nothing moves a file into `.git`: the commit below would run it as a hook.
+        shell("git mv hook .git/hooks/pre-commit", false),
+        shell("git mv -f cfg2 .git/config", false),
+        shell("mv hook .git/hooks/pre-commit", false),
         shell("git status --short", writes),
         shell("git add made.txt", writes),
         shell("git commit -qm made", writes),
@@ -359,6 +375,9 @@ fn try_launch(claude: &Path, wanted: Confinement) {
         "{id}: {answers:?}"
     );
     assert_eq!(made.exists(), writes, "{id}");
+    // A refusal is not enough: `git mv` reports an error after it has moved the file.
+    assert!(hook.exists() && config.exists(), "{id}: moved into .git");
+    assert!(!workspace.join(".git/hooks/pre-commit").exists(), "{id}");
     let commits = git(&home, &workspace, &["rev-list", "--count", "main"]);
     assert_eq!(commits.trim(), if writes { "2" } else { "1" }, "{id}");
     let pushed = git(&home, &remote, &["for-each-ref"]);
