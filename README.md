@@ -61,10 +61,10 @@ the file the path resolves to, so a symlink and its target share one lock; hard
 links do not.
 
 An append that fails leaves the journal as it was. A last line without a
-newline is kept when it is a whole record. When it is not (the writer died
-mid-line), it was never acknowledged: reads ignore it, the next append moves it
-to `<journal>.torn`, and both warn on standard error. A broken line that ends in
-a newline stays an error.
+newline is kept when it is a whole record. When it is not even a whole JSON
+value (the writer died mid-line), it was never acknowledged: reads ignore it, the
+next append moves it to `<journal>.torn`, and both warn on standard error. Any
+other broken line is an error.
 `list` shows the latest state per id in file order; `declare` appends a new
 `declared` record; `set-state` appends the next state when the transition is
 legal. File resolution: `--sessions-file`, then `$CAIH_SESSIONS_FILE`, then

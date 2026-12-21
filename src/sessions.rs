@@ -10,8 +10,8 @@
 //! lock on `<journal>.lock` from the check of the last state to the fsync, so concurrent
 //! writers are serialized; readers hold it shared.
 //!
-//! A last line without a newline that is not a record was never acknowledged (the writer died
-//! mid-line, or has not finished). Readers ignore it, the next writer moves it to
+//! A last line without a newline that is not a whole JSON value was never acknowledged (the
+//! writer died mid-line, or has not finished). Readers ignore it, the next writer moves it to
 //! `<journal>.torn`, and both say so on standard error. A broken line that ends in a newline
 //! is an error. An append that fails leaves the journal as it was.
 
@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::cards::{HarnessCard, load_cards};
@@ -212,7 +213,7 @@ fn validate(cards: &[HarnessCard], last_state: Option<SessionState>, s: &Session
 #[derive(Default)]
 struct Journal {
     records: Vec<Session>,
-    /// A last line that has no newline and is not a record; empty when there is none.
+    /// A last line that has no newline and is not a whole JSON value; empty when there is none.
     unfinished: Vec<u8>,
 }
 
@@ -267,7 +268,14 @@ fn read_journal(path: &Path) -> Result<Journal> {
         }
         match serde_json::from_slice(line) {
             Ok(record) => journal.records.push(record),
-            Err(_) if !line.ends_with(b"\n") => journal.unfinished = line.to_vec(),
+            // A write that never finished (maybe cut inside a character). A whole JSON value
+            // is not one, so it stays an error like any other broken line.
+            Err(_)
+                if !line.ends_with(b"\n")
+                    && serde_json::from_slice::<IgnoredAny>(line).is_err() =>
+            {
+                journal.unfinished = line.to_vec();
+            }
             Err(e) => {
                 return Err(e).with_context(|| {
                     format!("corrupt journal line {} in {}", idx + 1, path.display())

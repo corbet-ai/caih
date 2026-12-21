@@ -188,3 +188,21 @@ fn an_empty_order_id_is_refused() {
         &["set-state", "--id", "old", "--state", "running"],
     ));
 }
+
+#[test]
+fn a_whole_value_that_is_not_a_record_is_refused_not_set_aside() {
+    let tmp = tempfile::tempdir().unwrap();
+    let journal = tmp.path().join("sessions.jsonl");
+    succeed(declare(&journal, "a"));
+    let damaged = [read(&journal).as_slice(), br#"{"id":"x","surprise":1}"#].concat();
+    std::fs::write(&journal, &damaged).unwrap();
+
+    for mut cmd in [sessions(&journal, &["list"]), declare(&journal, "b")] {
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("corrupt journal line 2"), "{stderr}");
+    }
+    assert_eq!(read(&journal), damaged);
+    assert!(!tmp.path().join("sessions.jsonl.torn").exists());
+}
