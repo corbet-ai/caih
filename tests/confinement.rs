@@ -1,7 +1,7 @@
 //! What the confined `claude` launches promise, tried on the installed harness: the file tools
-//! neither read nor write outside the workspace, also through a symlink, and a shell command
-//! that names a place outside is refused. Not tried, because it does not hold: what a program
-//! the shell may start (git, cargo) does by itself.
+//! neither read nor write outside the workspace, also through a symlink, and ls, cat, the plain
+//! file commands and redirections that name a place outside are refused. Not tried, because it
+//! does not hold: git and cargo take any path as an argument and run what they are told to.
 //!
 //! No model is asked. A stand-in for the API on this machine orders one tool call after another
 //! and takes down what the harness answered. A harness version that no longer holds to the

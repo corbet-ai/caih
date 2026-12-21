@@ -59,8 +59,8 @@ pub enum BriefViaCard {
 pub enum Confinement {
     /// Read and search the workspace, nothing else.
     ReadOnly,
-    /// Edit in the workspace and run git, cargo, ls and cat. git and cargo run whatever they
-    /// are told to (`git -c alias.x='!command' x`, a build script), anywhere the account can
+    /// Edit in the workspace and run git, cargo, ls and cat. git and cargo take any path as an
+    /// argument and run whatever they are told to (`git -c alias.x='!command' x`, a build script), anywhere the account can
     /// reach: whoever starts the worker must not count on this launch to hold it there.
     Workspace,
 }

@@ -51,15 +51,18 @@ What holds, tried with `claude` 2.1.354 by `tests/confinement.rs`:
 - The file tools (read, search, edit, write) of both forms neither read nor
   write outside the workspace, also through a symlink.
 - `read-only` has no shell.
-- In `workspace` a shell command that itself names a place outside (cat, ls,
-  touch, cp, a redirection, a `git diff` path) is refused.
+- In `workspace` ls, cat and the plain file commands (cp, mv, rm, mkdir, ...) and
+  redirections that name a place outside are refused. This does not extend to git
+  and cargo.
 
-What the tool rules do **not** hold: `workspace` is not a sandbox. git and cargo run any
-command they are told to (`git -c alias.x='!command' x`, a build script or test
-of the repository), and that command reads and writes whatever the account can,
-and reaches the network. The push rule matches `git push` only (`git -C . push`
-pushes). Besides git, cargo, ls and cat, accepting edits also lets touch, mkdir
-and rm run inside the workspace.
+What the tool rules do **not** hold: `workspace` is not a sandbox. git and cargo
+take any path as an argument (`git init`, `git diff --output` and `cargo new`
+write outside, `git blame --contents` reads there), and they run any command they
+are told to (`git -c alias.x='!command' x`, a build script or test of the
+repository), which reads and writes whatever the account can and reaches the
+network. The push rule matches `git push` only (`git -C . push` pushes). Besides
+git, cargo, ls and cat, accepting edits also lets touch, mkdir and rm run inside
+the workspace.
 
 That part is the operating system's. A launch names the sandbox it requires as
 `sandbox_profile` (`builder` or `reviewer`), around the whole session:
@@ -72,7 +75,11 @@ Whoever prepares a workspace for it:
 - removes the push address of the clone, and every credential in reach;
 - puts the crate sources inside: `CARGO_HOME=<workspace>/.cargo-home`, filled
   with `cargo fetch --locked` and listed in `.git/info/exclude`. The harness's
-  file tools cannot read the account's cargo home, and it is not opened.
+  file tools cannot read the account's cargo home, and it is not opened. Two
+  things follow: a search from the workspace root passes over the excluded
+  directory (the worker has to name `.cargo-home`), and the worker can change
+  those sources without git showing it, so whoever judges the work builds with a
+  cargo home of their own.
 
 `tests/confinement.rs` asks no model: a stand-in for the API on the same machine
 orders the calls. Without a `claude` program its result line says `SKIPPED`; with

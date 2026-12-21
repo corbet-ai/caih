@@ -39,11 +39,12 @@ timeout_secs = 2400
 
 # Edits in the workspace and runs git, cargo, ls and cat.
 # The tool rules alone hold this much: the file tools stay in the workspace (`--restricted`;
-# the names in --allowedTools alone allow them at any path), and a shell command that names a
-# place outside is refused. They do NOT hold the worker: git and cargo run any command they are
-# told to (`git -c alias.x='!cmd' x`, a build script), and `git -C . push` gets round the push
-# rule. So this launch runs only inside the sandbox profile it names, in a workspace that has
-# no push address and holds its crate sources.
+# the names in --allowedTools alone allow them at any path), and ls, cat, the plain file
+# commands and redirections that name a place outside are refused. They do NOT hold the
+# worker: git and cargo take any path as an argument and run any command they are told to
+# (`git -c alias.x='!cmd' x`, a build script), and `git -C . push` gets round the push rule.
+# So this launch runs only inside the sandbox profile it names, in a workspace that has no
+# push address and holds its crate sources.
 [[launches]]
 id = "claude-workspace"
 maker = "anthropic"
