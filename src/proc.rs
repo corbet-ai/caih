@@ -735,56 +735,131 @@ fn group_exists(pgid: u32) -> bool {
     std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
-/// Whether a process of the group still runs. Where nobody collects orphans, ended processes
-/// stay in the table for ever, so the table is asked too; where it cannot tell, one runs.
-fn group_runs(pgid: u32) -> bool {
-    group_exists(pgid) && !only_ended_processes(pgid)
+/// Whether a process of process group `pgid` still runs. `kill(-pgid, 0)` also reaches one
+/// that has ended and was not collected, and where nobody collects orphans such processes stay
+/// for ever, so the process table is asked too. `true` where it cannot tell; `false` for a
+/// `pgid` that names no group of its own (0, 1, beyond `pid_t`).
+pub fn group_runs(pgid: u32) -> bool {
+    group_exists(pgid) && !only_ended_processes(pgid, list_processes, read_small_file)
 }
 
-/// Whether the process table shows members of group `pgid` and none of them runs.
-fn only_ended_processes(pgid: u32) -> bool {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return false;
-    };
-    let mut seen = false;
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        if !name.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
-            continue;
+/// How often the process table is listed before a group that keeps changing counts as running.
+const LISTINGS: usize = 50;
+
+fn list_processes() -> std::io::Result<Vec<u32>> {
+    let mut pids = Vec::new();
+    for entry in std::fs::read_dir("/proc")? {
+        if let Some(pid) = entry?
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+        {
+            pids.push(pid);
         }
-        // A process that is gone meanwhile has no file to read.
-        let Some((running, group)) = read_stat(&entry.path().join("stat")) else {
-            continue;
-        };
-        if group != pgid {
-            continue;
-        }
-        if running || has_running_thread(&entry.path()) {
-            return false;
-        }
-        seen = true;
     }
-    seen
+    Ok(pids)
+}
+
+fn read_small_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    std::fs::read(path)
+}
+
+/// Whether the process table shows members of group `pgid` and none of them runs. `false`
+/// where it cannot tell.
+///
+/// One listing does not show the group at one moment: a member may start another and end while
+/// the table is read. So it is listed again, and the processes not yet seen are looked at,
+/// until a listing brings neither a member nor a process that was gone before it was read.
+fn only_ended_processes(
+    pgid: u32,
+    mut list: impl FnMut() -> std::io::Result<Vec<u32>>,
+    read: impl Fn(&Path) -> std::io::Result<Vec<u8>>,
+) -> bool {
+    let mut seen = HashSet::new();
+    let mut members = false;
+    for _ in 0..LISTINGS {
+        let Ok(pids) = list() else {
+            return false;
+        };
+        let mut settled = true;
+        for pid in pids {
+            if !seen.insert(pid) {
+                continue;
+            }
+            let process = Path::new("/proc").join(pid.to_string());
+            match read_stat(&process.join("stat"), &read) {
+                Stat::Gone => settled = false,
+                Stat::Unknown => return false,
+                Stat::Of { group, .. } if group != pgid => {}
+                Stat::Of { running: true, .. } => return false,
+                Stat::Of { .. } => {
+                    if has_running_thread(&process) {
+                        return false;
+                    }
+                    members = true;
+                    settled = false;
+                }
+            }
+        }
+        if settled {
+            return members;
+        }
+    }
+    false
 }
 
 /// A process whose first thread has ended reads as ended while its other threads run.
 fn has_running_thread(process: &Path) -> bool {
-    let Ok(threads) = std::fs::read_dir(process.join("task")) else {
-        return false;
+    let threads = match std::fs::read_dir(process.join("task")) {
+        Ok(threads) => threads,
+        // Gone, or not to be told.
+        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
     };
-    threads
-        .flatten()
-        .any(|thread| read_stat(&thread.path().join("stat")).is_some_and(|(running, _)| running))
+    threads.flatten().any(|thread| {
+        matches!(
+            read_stat(&thread.path().join("stat"), &read_small_file),
+            Stat::Of { running: true, .. } | Stat::Unknown
+        )
+    })
 }
 
-/// From a `stat` file of the process table: whether it runs, and its process group.
-fn read_stat(path: &Path) -> Option<(bool, u32)> {
-    let text = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
-    // The command name may hold spaces and parentheses; the fields follow its last one.
-    let mut fields = text.rsplit_once(')')?.1.split_ascii_whitespace();
-    let state = fields.next()?;
-    let group = fields.nth(1)?.parse().ok()?;
-    Some((!matches!(state, "Z" | "X" | "x"), group))
+/// What a `stat` file of the process table says.
+enum Stat {
+    Of {
+        running: bool,
+        group: u32,
+    },
+    /// The process is no longer there.
+    Gone,
+    /// It is there, or may be, and cannot be read.
+    Unknown,
+}
+
+fn read_stat(path: &Path, read: &impl Fn(&Path) -> std::io::Result<Vec<u8>>) -> Stat {
+    let bytes = match read(path) {
+        Ok(bytes) => bytes,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                || e.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            return Stat::Gone;
+        }
+        Err(_) => return Stat::Unknown,
+    };
+    // The command name may hold spaces and parentheses, and bytes that are no text where the
+    // kernel cut it; the fields follow its last parenthesis.
+    let text = String::from_utf8_lossy(&bytes);
+    let fields = text.rsplit_once(')').map(|(_, after)| {
+        let mut fields = after.split_ascii_whitespace();
+        (fields.next(), fields.nth(1).and_then(|g| g.parse().ok()))
+    });
+    match fields {
+        Some((Some(state), Some(group))) => Stat::Of {
+            running: !matches!(state, "Z" | "X" | "x"),
+            group,
+        },
+        _ => Stat::Unknown,
+    }
 }
 
 fn wait_group_dead(pgid: u32, max_wait: Duration) {
@@ -1034,6 +1109,91 @@ mod tests {
         assert!(group_exists(child.id()), "kill no longer reaches it");
         assert!(!group_runs(child.id()), "an ended group still counts");
         child.wait().unwrap();
+    }
+
+    /// Ids above any the kernel gives, so that no real process answers for them.
+    const LEADER: u32 = 2_000_000_000;
+    const CHILD: u32 = LEADER + 1;
+    const PASSED_BY: u32 = LEADER + 2;
+
+    /// Scan a made-up process table: what each listing returns, then the last one again, and
+    /// what each `stat` file says.
+    fn scan(listings: &[&[u32]], stat: &[(u32, &[u8])]) -> bool {
+        let mut listed = 0;
+        only_ended_processes(
+            LEADER,
+            || {
+                let pids = listings[listed.min(listings.len() - 1)].to_vec();
+                listed += 1;
+                Ok(pids)
+            },
+            |path| {
+                let pid: u32 = path
+                    .parent()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                match stat.iter().find(|(of, _)| *of == pid) {
+                    Some((_, text)) => Ok(text.to_vec()),
+                    None => Err(std::io::ErrorKind::NotFound.into()),
+                }
+            },
+        )
+    }
+
+    fn member(state: &str) -> Vec<u8> {
+        format!("7 (a) {state} 1 {LEADER} 1").into_bytes()
+    }
+
+    #[test]
+    fn a_member_started_while_the_table_was_read_is_found() {
+        let (ended, sleeping) = (member("Z"), member("S"));
+        let table: &[(u32, &[u8])] = &[(LEADER, &ended), (CHILD, &sleeping)];
+        // Started after the listing passed its place: only the next listing has it.
+        assert!(!scan(&[&[LEADER], &[LEADER, CHILD]], table));
+        // Its parent was gone before it was read, and no member was seen twice.
+        assert!(!scan(&[&[LEADER, PASSED_BY], &[LEADER, CHILD]], table));
+        assert!(scan(&[&[LEADER, PASSED_BY], &[LEADER]], &table[..1]));
+    }
+
+    #[test]
+    fn a_group_that_changes_at_every_listing_counts_as_running() {
+        let mut next = LEADER;
+        let ended = member("Z");
+        assert!(!only_ended_processes(
+            LEADER,
+            || {
+                next += 1;
+                Ok(vec![next])
+            },
+            |_| Ok(ended.clone()),
+        ));
+    }
+
+    #[test]
+    fn a_process_that_cannot_be_read_may_run() {
+        let denied = |_: &Path| Err(std::io::ErrorKind::PermissionDenied.into());
+        assert!(!only_ended_processes(LEADER, || Ok(vec![CHILD]), denied));
+        let ended = member("Z");
+        assert!(!scan(
+            &[&[LEADER, CHILD]],
+            &[(LEADER, &ended), (CHILD, b"cut")]
+        ));
+    }
+
+    #[test]
+    fn a_name_that_is_no_text_is_read() {
+        let mut running = b"7 (aaaaaaaaaaaaaa\xc3) S 1 ".to_vec();
+        running.extend_from_slice(format!("{LEADER} 1").as_bytes());
+        let ended = member("Z");
+        assert!(!scan(
+            &[&[LEADER, CHILD]],
+            &[(LEADER, &ended), (CHILD, &running)]
+        ));
     }
 
     #[test]

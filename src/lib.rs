@@ -15,7 +15,7 @@ pub use cards::{
 pub use error::{ErrorInfo, ErrorKind};
 pub use harness::{Output, Parsed};
 pub use proc::{
-    HarnessOutcome, MissingEnv, Outcome, RequiresEnv, Spec, minimal_env, minimal_env_unset,
-    required_env,
+    HarnessOutcome, MissingEnv, Outcome, RequiresEnv, Spec, group_runs, minimal_env,
+    minimal_env_unset, required_env,
 };
 pub use sessions::{Session, SessionRegistry, SessionState, append_record};

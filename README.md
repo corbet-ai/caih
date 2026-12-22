@@ -22,6 +22,13 @@ written back, and the file is not refused. A reader built before that refuses a
 whole file at one kind it does not know, `unsupported` included. `parse` does not fill `http_status` or the error's
 `retry_after_secs`: a parsed retry delay is in `Parsed.retry_after_secs`.
 
+## A command's process group
+
+A run ends with the process group of its command. `group_runs(pgid)` says whether
+a process of a group still runs, for a tool that holds something for as long as
+one does. Processes that have ended and were not collected do not count; where the
+process table cannot tell, the group runs.
+
 ## The servers' variables
 
 `cait render` names, by server id, the variables each server needs
