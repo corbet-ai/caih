@@ -722,7 +722,9 @@ fn kill_group(pid: u32) {
     let _ = killpg(Pid::from_raw(pid as i32), Signal::SIGKILL);
 }
 
-fn is_pgid_alive(pgid: u32) -> bool {
+/// Whether `kill(-pgid, 0)` reaches a process of the group. It also reaches one that has ended
+/// and was not collected.
+fn group_exists(pgid: u32) -> bool {
     if pgid <= 1 || pgid > i32::MAX as u32 {
         return false;
     }
@@ -733,21 +735,76 @@ fn is_pgid_alive(pgid: u32) -> bool {
     std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
+/// Whether a process of the group still runs. Where nobody collects orphans, ended processes
+/// stay in the table for ever, so the table is asked too; where it cannot tell, one runs.
+fn group_runs(pgid: u32) -> bool {
+    group_exists(pgid) && !only_ended_processes(pgid)
+}
+
+/// Whether the process table shows members of group `pgid` and none of them runs.
+fn only_ended_processes(pgid: u32) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    let mut seen = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
+            continue;
+        }
+        // A process that is gone meanwhile has no file to read.
+        let Some((running, group)) = read_stat(&entry.path().join("stat")) else {
+            continue;
+        };
+        if group != pgid {
+            continue;
+        }
+        if running || has_running_thread(&entry.path()) {
+            return false;
+        }
+        seen = true;
+    }
+    seen
+}
+
+/// A process whose first thread has ended reads as ended while its other threads run.
+fn has_running_thread(process: &Path) -> bool {
+    let Ok(threads) = std::fs::read_dir(process.join("task")) else {
+        return false;
+    };
+    threads
+        .flatten()
+        .any(|thread| read_stat(&thread.path().join("stat")).is_some_and(|(running, _)| running))
+}
+
+/// From a `stat` file of the process table: whether it runs, and its process group.
+fn read_stat(path: &Path) -> Option<(bool, u32)> {
+    let text = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
+    // The command name may hold spaces and parentheses; the fields follow its last one.
+    let mut fields = text.rsplit_once(')')?.1.split_ascii_whitespace();
+    let state = fields.next()?;
+    let group = fields.nth(1)?.parse().ok()?;
+    Some((!matches!(state, "Z" | "X" | "x"), group))
+}
+
 fn wait_group_dead(pgid: u32, max_wait: Duration) {
     let deadline = Instant::now() + max_wait;
-    while is_pgid_alive(pgid) && Instant::now() < deadline {
+    while group_runs(pgid) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }
 }
 
+/// Give the group `grace` to end by itself, then end it.
 fn ensure_group_dead(pgid: u32, grace: Duration) {
-    if !is_pgid_alive(pgid) {
+    if !group_exists(pgid) {
         return;
     }
     if !grace.is_zero() {
         wait_group_dead(pgid, grace);
     }
-    if is_pgid_alive(pgid) {
+    // Sent whatever the table said: it does nothing to an ended process, and a scan of the
+    // table can miss a process that started while it ran.
+    if group_exists(pgid) {
         kill_group(pgid);
         wait_group_dead(pgid, Duration::from_millis(500));
     }
@@ -967,6 +1024,16 @@ mod tests {
     fn the_output_of_an_ended_child_is_taken_whole() {
         let o = sh("sleep 1000 & head -c 3000000 /dev/zero", NO_LIMIT);
         assert_eq!((o.code, o.stdout.len()), (Some(0), 3_000_000));
+    }
+
+    #[test]
+    fn a_group_of_ended_uncollected_processes_does_not_run() {
+        use std::os::unix::process::CommandExt as _;
+        let mut child = Command::new("true").process_group(0).spawn().unwrap();
+        wait_until_ended(child.id());
+        assert!(group_exists(child.id()), "kill no longer reaches it");
+        assert!(!group_runs(child.id()), "an ended group still counts");
+        child.wait().unwrap();
     }
 
     #[test]
