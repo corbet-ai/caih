@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::File;
-use std::io::Read;
+use std::io::{PipeReader, PipeWriter, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -416,18 +417,24 @@ fn spawn_command(spec: &Spec) -> Result<Child> {
 }
 
 /// Run `spec` with a cleared environment (allowlist + sanitized `PATH` + `spec.env`).
+///
+/// The run is over when the child is: what it left in its process group is ended with it, and
+/// no output is waited for from a process that left the group.
 pub fn run(spec: &Spec) -> Result<Outcome> {
     let start = Instant::now();
+    let stop = Stop::new()?;
     let mut child = spawn_command(spec)?;
-    let out = drain(child.stdout.take());
-    let err = drain(child.stderr.take());
+    let readers = Readers::start(&mut child, stop);
     let ended = match wait_within(&mut child, spec.timeout)? {
-        Some(status) => Some(status),
+        Some(status) => {
+            // What the child left running in its group ends with it.
+            ensure_group_dead(child.id(), Duration::ZERO);
+            Some(status)
+        }
         None => end_at_deadline(&mut child)?,
     };
     let (code, timed_out) = (ended.and_then(|status| status.code()), ended.is_none());
-    let stdout = out.join().unwrap_or_default();
-    let stderr = err.join().unwrap_or_default();
+    let (stdout, stderr) = readers.take();
     Ok(Outcome {
         code,
         stdout,
@@ -470,6 +477,7 @@ where
     }
 
     let start = Instant::now();
+    let stop = Stop::new()?;
     let mut child = spawn_command(spec)?;
     let pid = child.id();
     let _pgid_guard = ActivePgidGuard::new(pid);
@@ -481,8 +489,7 @@ where
         return Err(err);
     }
 
-    let out = drain(child.stdout.take());
-    let err = drain(child.stderr.take());
+    let readers = Readers::start(&mut child, stop);
 
     // Start the timeout budget after `on_spawn` finishes so lock contention while attaching
     // the harness pgid never steals the child's execution budget.
@@ -490,37 +497,32 @@ where
     let mut forwarded_sig: Option<i32> = None;
     let mut sig_deadline: Option<Instant> = None;
 
-    let finish_exited = |status: ExitStatus,
-                         forwarded_sig: &mut Option<i32>,
-                         out: thread::JoinHandle<String>,
-                         err: thread::JoinHandle<String>|
-     -> HarnessOutcome {
-        let final_sig = RECEIVED_SIGNAL.load(Ordering::SeqCst);
-        if final_sig != 0 && forwarded_sig.is_none() {
-            *forwarded_sig = Some(final_sig);
-            send_signal_to_group(pid, final_sig);
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if let Some(sig) = *forwarded_sig {
-            ensure_group_dead(pid, remaining.min(Duration::from_secs(1)));
-            let _ = out.join();
-            let _ = err.join();
-            return HarnessOutcome::Interrupted {
-                signal: sig,
+    let finish_exited =
+        |status: ExitStatus, forwarded_sig: &mut Option<i32>, readers: Readers| -> HarnessOutcome {
+            let final_sig = RECEIVED_SIGNAL.load(Ordering::SeqCst);
+            if final_sig != 0 && forwarded_sig.is_none() {
+                *forwarded_sig = Some(final_sig);
+                send_signal_to_group(pid, final_sig);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if let Some(sig) = *forwarded_sig {
+                ensure_group_dead(pid, remaining.min(Duration::from_secs(1)));
+                readers.take();
+                return HarnessOutcome::Interrupted {
+                    signal: sig,
+                    seconds: start.elapsed().as_secs_f64(),
+                };
+            }
+            ensure_group_dead(pid, Duration::ZERO);
+            let (stdout, stderr) = readers.take();
+            HarnessOutcome::Completed(Outcome {
+                code: status.code(),
+                stdout,
+                stderr,
+                timed_out: false,
                 seconds: start.elapsed().as_secs_f64(),
-            };
-        }
-        ensure_group_dead(pid, Duration::ZERO);
-        let stdout = out.join().unwrap_or_default();
-        let stderr = err.join().unwrap_or_default();
-        HarnessOutcome::Completed(Outcome {
-            code: status.code(),
-            stdout,
-            stderr,
-            timed_out: false,
-            seconds: start.elapsed().as_secs_f64(),
-        })
-    };
+            })
+        };
 
     loop {
         let sig = RECEIVED_SIGNAL.load(Ordering::SeqCst);
@@ -536,15 +538,14 @@ where
             && RECEIVED_SIGNAL.load(Ordering::SeqCst) == 0
             && let Some(status) = child.try_wait()?
         {
-            return Ok(finish_exited(status, &mut forwarded_sig, out, err));
+            return Ok(finish_exited(status, &mut forwarded_sig, readers));
         }
 
         let now = Instant::now();
         let eff_deadline = sig_deadline.unwrap_or(deadline);
         if now >= eff_deadline {
             let ended = end_at_deadline(&mut child)?;
-            let stdout = out.join().unwrap_or_default();
-            let stderr = err.join().unwrap_or_default();
+            let (stdout, stderr) = readers.take();
             let seconds = start.elapsed().as_secs_f64();
             if let Some(sig) = forwarded_sig {
                 return Ok(HarnessOutcome::Interrupted {
@@ -563,7 +564,7 @@ where
 
         let slice = (eff_deadline - now).min(LOOK_EVERY);
         if let Some(status) = child.wait_timeout(slice)? {
-            return Ok(finish_exited(status, &mut forwarded_sig, out, err));
+            return Ok(finish_exited(status, &mut forwarded_sig, readers));
         }
     }
 }
@@ -598,14 +599,109 @@ fn end_at_deadline(child: &mut Child) -> std::io::Result<Option<ExitStatus>> {
     Ok((status.signal() != Some(libc::SIGKILL)).then_some(status))
 }
 
-fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<String> {
+/// The pipe whose closing tells the readers that the child's process group has been ended.
+struct Stop {
+    out: PipeReader,
+    err: PipeReader,
+    all: PipeWriter,
+}
+
+impl Stop {
+    /// Made before the child is started, so that a failure here leaves nothing running.
+    fn new() -> std::io::Result<Self> {
+        let (out, all) = std::io::pipe()?;
+        let err = out.try_clone()?;
+        Ok(Self { out, err, all })
+    }
+}
+
+/// The two threads that read a child's output.
+struct Readers {
+    out: thread::JoinHandle<String>,
+    err: thread::JoinHandle<String>,
+    all: PipeWriter,
+}
+
+impl Readers {
+    fn start(child: &mut Child, stop: Stop) -> Self {
+        Self {
+            out: drain(child.stdout.take(), stop.out),
+            err: drain(child.stderr.take(), stop.err),
+            all: stop.all,
+        }
+    }
+
+    /// Call when the child's group has been ended. Everything the group wrote is read or lies
+    /// in the pipes; it is taken without waiting for the pipes to close, because a process that
+    /// left the group (`setsid`) can hold one open for as long as it runs.
+    fn take(self) -> (String, String) {
+        drop(self.all);
+        (
+            self.out.join().unwrap_or_default(),
+            self.err.join().unwrap_or_default(),
+        )
+    }
+}
+
+fn drain<R: Read + AsRawFd + Send + 'static>(
+    pipe: Option<R>,
+    stop: PipeReader,
+) -> thread::JoinHandle<String> {
     thread::spawn(move || {
         let mut buf = Vec::new();
-        if let Some(mut p) = pipe {
-            let _ = p.read_to_end(&mut buf);
+        if let Some(pipe) = pipe {
+            read_until_stopped(pipe, &stop, &mut buf);
         }
         String::from_utf8_lossy(&buf).into_owned()
     })
+}
+
+/// No less than an unprivileged process can make a pipe hold.
+const PIPE_HOLDS: usize = 1 << 20;
+
+/// Read `pipe` into `buf` until it closes, or until `stop` closes and what the pipe then holds
+/// has been taken.
+fn read_until_stopped<R: Read + AsRawFd>(mut pipe: R, stop: &PipeReader, buf: &mut Vec<u8>) {
+    let mut chunk = [0u8; 8192];
+    let mut end = usize::MAX;
+    while buf.len() < end {
+        if end == usize::MAX {
+            let watch = |fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let mut fds = [watch(pipe.as_raw_fd()), watch(stop.as_raw_fd())];
+            if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return;
+            }
+            if fds[1].revents != 0 {
+                // Stopped: from here on nothing is waited for, and the bound holds against a
+                // process outside the group that goes on writing.
+                if !set_nonblocking(pipe.as_raw_fd()) {
+                    return;
+                }
+                end = buf.len() + PIPE_HOLDS;
+                continue;
+            }
+        }
+        match pipe.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(read) => buf.extend_from_slice(&chunk[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
+}
+
+fn set_nonblocking(fd: std::os::fd::RawFd) -> bool {
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+    }
 }
 
 fn send_signal_to_group(pid: u32, sig: i32) {
@@ -788,6 +884,89 @@ mod tests {
         .unwrap();
         assert!(o.success());
         assert_eq!(o.stdout, "secret brief contents\n");
+    }
+
+    /// The child's script waits for the file `$0`, so that the test can take hold of the
+    /// child's output first: as a process that left the group does, the test stays outside it.
+    fn after_go(then: &str, go: &Path) -> Vec<String> {
+        let script = format!("while [ ! -e \"$0\" ]; do sleep 0.01; done; {then}");
+        let go = go.to_str().unwrap().to_owned();
+        vec!["sh".to_string(), "-c".into(), script, go]
+    }
+
+    fn hold_output(pid: u32) -> File {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(format!("/proc/{pid}/fd/1"))
+            .unwrap()
+    }
+
+    /// The outcome of `run_harness` for a child whose output is held open from outside its
+    /// group. A run that waits for the pipe to close never returns: the wait for it here is only
+    /// there to fail instead of hanging.
+    fn held_run(then: &str, timeout: Duration) -> Outcome {
+        let dir = tempfile::tempdir().unwrap();
+        let go = dir.path().join("go");
+        let argv = after_go(then, &go);
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let mut held = None;
+            let outcome = run_harness(&spec(&argv, timeout), |pid| {
+                held = Some(hold_output(pid));
+                File::create(&go)?;
+                Ok(())
+            });
+            tx.send(outcome.unwrap()).unwrap();
+        });
+        match rx.recv_timeout(Duration::from_secs(120)) {
+            Ok(HarnessOutcome::Completed(outcome)) => outcome,
+            other => panic!("the run did not end: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn output_held_open_outside_the_group_does_not_hold_a_harness_run() {
+        let ended = held_run("printf out; exit 3", NO_LIMIT);
+        assert_eq!((ended.code, ended.timed_out), (Some(3), false));
+        assert_eq!(ended.stdout, "out");
+
+        let stopped = held_run("sleep 1000", Duration::from_secs(1));
+        assert!(stopped.timed_out);
+    }
+
+    #[test]
+    fn output_held_open_outside_the_group_does_not_hold_a_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let go = dir.path().join("go");
+        let pid_file = dir.path().join("go.pid");
+        let mut argv = after_go("printf out; exit 3", &go);
+        argv[2] = format!("echo $$ > \"$0.pid\"; {}", argv[2]);
+        // `run` has no `on_spawn`: the child names itself in a file.
+        let holder = thread::spawn(move || {
+            let pid = loop {
+                if let Ok(text) = std::fs::read_to_string(&pid_file)
+                    && let Some(line) = text.strip_suffix('\n')
+                {
+                    break line.parse().unwrap();
+                }
+                thread::sleep(Duration::from_millis(5));
+            };
+            let held = hold_output(pid);
+            File::create(&go).unwrap();
+            held
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || tx.send(run(&spec(&argv, NO_LIMIT)).unwrap()).unwrap());
+        let outcome = rx.recv_timeout(Duration::from_secs(120)).unwrap();
+        assert_eq!((outcome.code, outcome.stdout.as_str()), (Some(3), "out"));
+        drop(holder.join().unwrap());
+    }
+
+    /// More than the pipes hold, and a child that leaves a process behind: all of it is taken.
+    #[test]
+    fn the_output_of_an_ended_child_is_taken_whole() {
+        let o = sh("sleep 1000 & head -c 3000000 /dev/zero", NO_LIMIT);
+        assert_eq!((o.code, o.stdout.len()), (Some(0), 3_000_000));
     }
 
     #[test]
