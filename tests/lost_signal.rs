@@ -1,32 +1,28 @@
-//! A wait that is never woken still sees the child end. Its own test program: it takes the
-//! handler of the child signal away from the whole process.
+//! The wait for a child does not hang on the signal for ended children. A test program of its
+//! own: it changes what the whole process does with that signal.
 
 use std::time::Duration;
 
 use caih::proc::{self, Spec};
 
 #[test]
-fn a_lost_child_signal_does_not_cost_the_budget() {
+fn an_ignored_child_signal_loses_no_exit_status() {
     let budget = Duration::from_secs(120);
-    let run = |script: &str| {
-        let argv = vec!["sh".to_string(), "-c".into(), script.into()];
-        proc::run(&Spec {
-            argv: &argv,
-            cwd: None,
-            timeout: budget,
-            env: &[],
-            env_unset: &[],
-            stdin_file: None,
-        })
-        .unwrap()
-    };
-    // The first wait installs the handler; without it no wait is woken any more.
-    run("exit 0");
+    let argv = vec!["sh".to_string(), "-c".into(), "sleep 0.2; exit 3".into()];
+    // What a parent that ignores the signal hands down.
     assert_ne!(
-        unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) },
+        unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) },
         libc::SIG_ERR
     );
-    let outcome = run("sleep 0.2; exit 3");
+    let outcome = proc::run(&Spec {
+        argv: &argv,
+        cwd: None,
+        timeout: budget,
+        env: &[],
+        env_unset: &[],
+        stdin_file: None,
+    })
+    .unwrap();
     assert_eq!((outcome.code, outcome.timed_out), (Some(3), false));
     assert!(outcome.seconds < budget.as_secs_f64(), "{outcome:?}");
 }

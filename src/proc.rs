@@ -6,17 +6,16 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::File;
 use std::io::{PipeReader, PipeWriter, Read};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use wait_timeout::ChildExt;
 
 /// Environment variables inherited by child processes. Everything else (API keys, tokens,
 /// cookies, proxy overrides) is dropped via `env_clear()`.
@@ -233,6 +232,8 @@ where
 
 static RECEIVED_SIGNAL: AtomicI32 = AtomicI32::new(0);
 static ACTIVE_HARNESS_PGID: AtomicI32 = AtomicI32::new(0);
+/// Signal handlers that may be about to signal the number they read from the above.
+static FORWARDING: AtomicUsize = AtomicUsize::new(0);
 
 struct SignalState {
     active: usize,
@@ -254,11 +255,24 @@ static SIGNAL_STATE: Mutex<SignalState> = Mutex::new(SignalState::new());
 
 extern "C" fn handle_termination_signal(sig: libc::c_int) {
     let _ = RECEIVED_SIGNAL.compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
+    FORWARDING.fetch_add(1, Ordering::SeqCst);
     let pgid = ACTIVE_HARNESS_PGID.load(Ordering::SeqCst);
     if pgid > 1 {
         unsafe {
             libc::kill(-pgid, sig);
         }
+    }
+    FORWARDING.fetch_sub(1, Ordering::SeqCst);
+}
+
+/// No signal is forwarded to the group `pid` from here on. Call before its leader is collected.
+fn forget_group(pid: u32) {
+    if let Ok(pgid) = i32::try_from(pid) {
+        let _ = ACTIVE_HARNESS_PGID.compare_exchange(pgid, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+    // A handler on another thread may have read the number just before.
+    while FORWARDING.load(Ordering::SeqCst) != 0 {
+        std::hint::spin_loop();
     }
 }
 
@@ -412,6 +426,7 @@ fn spawn_command(spec: &Spec) -> Result<Child> {
         cmd.current_dir(dir);
     }
 
+    keep_ended_children();
     cmd.spawn()
         .with_context(|| format!("cannot start {program}"))
 }
@@ -425,13 +440,11 @@ pub fn run(spec: &Spec) -> Result<Outcome> {
     let stop = Stop::new()?;
     let mut child = spawn_command(spec)?;
     let readers = Readers::start(&mut child, stop);
-    let ended = match wait_within(&mut child, spec.timeout)? {
-        Some(status) => {
-            // What the child left running in its group ends with it.
-            ensure_group_dead(child.id(), Duration::ZERO);
-            Some(status)
-        }
-        None => end_at_deadline(&mut child)?,
+    let ended = if wait_within(child.id(), spec.timeout)? {
+        // What the child left running in its group ends with it.
+        Some(end_group(&mut child)?)
+    } else {
+        end_at_deadline(&mut child)?
     };
     let (code, timed_out) = (ended.and_then(|status| status.code()), ended.is_none());
     let (stdout, stderr) = readers.take();
@@ -483,9 +496,7 @@ where
     let _pgid_guard = ActivePgidGuard::new(pid);
 
     if let Err(err) = on_spawn(pid) {
-        kill_group(pid);
-        let _ = child.wait();
-        wait_group_dead(pid, Duration::from_millis(500));
+        let _ = end_group(&mut child);
         return Err(err);
     }
 
@@ -497,33 +508,36 @@ where
     let mut forwarded_sig: Option<i32> = None;
     let mut sig_deadline: Option<Instant> = None;
 
-    let finish_exited =
-        |status: ExitStatus, forwarded_sig: &mut Option<i32>, readers: Readers| -> HarnessOutcome {
-            let final_sig = RECEIVED_SIGNAL.load(Ordering::SeqCst);
-            if final_sig != 0 && forwarded_sig.is_none() {
-                *forwarded_sig = Some(final_sig);
-                send_signal_to_group(pid, final_sig);
-            }
+    let finish_exited = |child: &mut Child,
+                         mut forwarded_sig: Option<i32>,
+                         readers: Readers|
+     -> std::io::Result<HarnessOutcome> {
+        let final_sig = RECEIVED_SIGNAL.load(Ordering::SeqCst);
+        if final_sig != 0 && forwarded_sig.is_none() {
+            forwarded_sig = Some(final_sig);
+            send_signal_to_group(pid, final_sig);
+        }
+        if forwarded_sig.is_some() {
+            // What the signal reached gets a moment to end by itself.
             let remaining = deadline.saturating_duration_since(Instant::now());
-            if let Some(sig) = *forwarded_sig {
-                ensure_group_dead(pid, remaining.min(Duration::from_secs(1)));
-                readers.take();
-                return HarnessOutcome::Interrupted {
-                    signal: sig,
-                    seconds: start.elapsed().as_secs_f64(),
-                };
-            }
-            ensure_group_dead(pid, Duration::ZERO);
-            let (stdout, stderr) = readers.take();
-            HarnessOutcome::Completed(Outcome {
+            wait_group_dead(pid, remaining.min(Duration::from_secs(1)));
+        }
+        let status = end_group(child)?;
+        let (stdout, stderr) = readers.take();
+        let seconds = start.elapsed().as_secs_f64();
+        Ok(match forwarded_sig {
+            Some(signal) => HarnessOutcome::Interrupted { signal, seconds },
+            None => HarnessOutcome::Completed(Outcome {
                 code: status.code(),
                 stdout,
                 stderr,
                 timed_out: false,
-                seconds: start.elapsed().as_secs_f64(),
-            })
-        };
+                seconds,
+            }),
+        })
+    };
 
+    let watch = Watch::new(pid);
     loop {
         let sig = RECEIVED_SIGNAL.load(Ordering::SeqCst);
         if sig != 0 && forwarded_sig.is_none() {
@@ -532,13 +546,11 @@ where
             send_signal_to_group(pid, sig);
         }
 
-        // If the child has already exited and no signal was raised, reap it before checking
+        // If the child has already exited and no signal was raised, take it before checking
         // the deadline so a completed run is never misreported as timed_out.
-        if forwarded_sig.is_none()
-            && RECEIVED_SIGNAL.load(Ordering::SeqCst) == 0
-            && let Some(status) = child.try_wait()?
+        if forwarded_sig.is_none() && RECEIVED_SIGNAL.load(Ordering::SeqCst) == 0 && has_ended(pid)?
         {
-            return Ok(finish_exited(status, &mut forwarded_sig, readers));
+            return Ok(finish_exited(&mut child, forwarded_sig, readers)?);
         }
 
         let now = Instant::now();
@@ -562,40 +574,115 @@ where
             }));
         }
 
-        let slice = (eff_deadline - now).min(LOOK_EVERY);
-        if let Some(status) = child.wait_timeout(slice)? {
-            return Ok(finish_exited(status, &mut forwarded_sig, readers));
+        watch.sleep((eff_deadline - now).min(LOOK_EVERY));
+        if has_ended(pid)? {
+            return Ok(finish_exited(&mut child, forwarded_sig, readers)?);
         }
     }
 }
 
-/// How long a child may have ended before the wait looks again without having been woken.
+/// The longest sleep between two looks at a child that is waited for.
 const LOOK_EVERY: Duration = Duration::from_millis(25);
 
-/// Wait for the child for at most `budget`; `None`: it was still running at the last look. The
-/// wait is woken by a signal; it also looks on its own, so that a signal that never arrives costs
-/// [`LOOK_EVERY`] and not the whole budget.
-fn wait_within(child: &mut Child, budget: Duration) -> std::io::Result<Option<ExitStatus>> {
-    let start = Instant::now();
-    loop {
-        let left = budget.saturating_sub(start.elapsed());
-        if let Some(status) = child.wait_timeout(left.min(LOOK_EVERY))? {
-            return Ok(Some(status));
-        }
-        if left.is_zero() {
-            return Ok(None);
+/// Where the signal for ended children is ignored, a disposition a parent can hand down, the
+/// kernel collects them itself: nothing is left to tell how one ended, and its number, which is
+/// its group's, is free at once. Back to the default then.
+fn keep_ended_children() {
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut action) == 0
+            && (action.sa_sigaction == libc::SIG_IGN || action.sa_flags & libc::SA_NOCLDWAIT != 0)
+        {
+            libc::signal(libc::SIGCHLD, libc::SIG_DFL);
         }
     }
+}
+
+/// Whether the child `pid` has ended. It is **not** collected: until it is, its number, which is
+/// also its group's, can go to nobody else.
+fn has_ended(pid: u32) -> std::io::Result<bool> {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let flags = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
+    loop {
+        if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) } == 0 {
+            // Left as it was, zero, where the child still runs.
+            return Ok(unsafe { info.si_pid() } != 0);
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+/// Sleeps that end early when the child does, where the system can tell (a Linux `pidfd`).
+struct Watch(Option<OwnedFd>);
+
+impl Watch {
+    fn new(pid: u32) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+            let fd = i32::try_from(fd).ok().filter(|fd| *fd >= 0);
+            Self(fd.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) }))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = pid;
+            Self(None)
+        }
+    }
+
+    /// Sleep for `max` at most; a signal ends the sleep too.
+    fn sleep(&self, max: Duration) {
+        let Some(fd) = &self.0 else {
+            thread::sleep(max.min(Duration::from_millis(5)));
+            return;
+        };
+        let mut watch = libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // Rounded up: a wait of zero would spin through the last millisecond.
+        let millis = i32::try_from(max.as_micros().div_ceil(1000)).unwrap_or(i32::MAX);
+        unsafe { libc::poll(&mut watch, 1, millis) };
+    }
+}
+
+/// Wait at most `budget` for the child to end, without collecting it; `false`: it was still
+/// running at the last look.
+fn wait_within(pid: u32, budget: Duration) -> std::io::Result<bool> {
+    let start = Instant::now();
+    let watch = Watch::new(pid);
+    loop {
+        if has_ended(pid)? {
+            return Ok(true);
+        }
+        let left = budget.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Ok(false);
+        }
+        watch.sleep(left.min(LOOK_EVERY));
+    }
+}
+
+/// End the child's process group and collect the child, in this order: the group is signalled
+/// while the uncollected child still holds its number, which afterwards may be a stranger's.
+fn end_group(child: &mut Child) -> std::io::Result<ExitStatus> {
+    let pid = child.id();
+    kill_group(pid);
+    forget_group(pid);
+    let status = child.wait()?;
+    wait_group_dead(pid, Duration::from_millis(500));
+    Ok(status)
 }
 
 /// The time budget is used up: end the child's process group and say how the child ended.
 /// `None`: this call ended it. `Some`: it had ended by itself and the wait was late to see that,
 /// which happens on a busy machine; such a child has not timed out and keeps its exit status.
 fn end_at_deadline(child: &mut Child) -> std::io::Result<Option<ExitStatus>> {
-    let pid = child.id();
-    kill_group(pid);
-    let status = child.wait()?;
-    wait_group_dead(pid, Duration::from_millis(500));
+    let status = end_group(child)?;
     Ok((status.signal() != Some(libc::SIGKILL)).then_some(status))
 }
 
@@ -793,9 +880,6 @@ fn only_ended_processes(
                 Stat::Of { group, .. } if group != pgid => {}
                 Stat::Of { running: true, .. } => return false,
                 Stat::Of { .. } => {
-                    if has_running_thread(&process) {
-                        return false;
-                    }
                     members = true;
                     settled = false;
                 }
@@ -808,24 +892,10 @@ fn only_ended_processes(
     false
 }
 
-/// A process whose first thread has ended reads as ended while its other threads run.
-fn has_running_thread(process: &Path) -> bool {
-    let threads = match std::fs::read_dir(process.join("task")) {
-        Ok(threads) => threads,
-        // Gone, or not to be told.
-        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
-    };
-    threads.flatten().any(|thread| {
-        matches!(
-            read_stat(&thread.path().join("stat"), &read_small_file),
-            Stat::Of { running: true, .. } | Stat::Unknown
-        )
-    })
-}
-
 /// What a `stat` file of the process table says.
 enum Stat {
     Of {
+        /// A first thread that has ended reads as ended while other threads of it run.
         running: bool,
         group: u32,
     },
@@ -851,11 +921,15 @@ fn read_stat(path: &Path, read: &impl Fn(&Path) -> std::io::Result<Vec<u8>>) -> 
     let text = String::from_utf8_lossy(&bytes);
     let fields = text.rsplit_once(')').map(|(_, after)| {
         let mut fields = after.split_ascii_whitespace();
-        (fields.next(), fields.nth(1).and_then(|g| g.parse().ok()))
+        // Fields 3 (state), 5 (group) and 20 (number of threads) of the file.
+        let state = fields.next();
+        let group = fields.nth(1).and_then(|g| g.parse().ok());
+        let threads = fields.nth(14).and_then(|n| n.parse::<u64>().ok());
+        (state, group, threads)
     });
     match fields {
-        Some((Some(state), Some(group))) => Stat::Of {
-            running: !matches!(state, "Z" | "X" | "x"),
+        Some((Some(state), Some(group), Some(threads))) => Stat::Of {
+            running: !matches!(state, "Z" | "X" | "x") || threads > 1,
             group,
         },
         _ => Stat::Unknown,
@@ -866,22 +940,6 @@ fn wait_group_dead(pgid: u32, max_wait: Duration) {
     let deadline = Instant::now() + max_wait;
     while group_runs(pgid) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// Give the group `grace` to end by itself, then end it.
-fn ensure_group_dead(pgid: u32, grace: Duration) {
-    if !group_exists(pgid) {
-        return;
-    }
-    if !grace.is_zero() {
-        wait_group_dead(pgid, grace);
-    }
-    // Sent whatever the table said: it does nothing to an ended process, and a scan of the
-    // table can miss a process that started while it ran.
-    if group_exists(pgid) {
-        kill_group(pgid);
-        wait_group_dead(pgid, Duration::from_millis(500));
     }
 }
 
@@ -1101,6 +1159,45 @@ mod tests {
         assert_eq!((o.code, o.stdout.len()), (Some(0), 3_000_000));
     }
 
+    /// Whether the process still runs: not gone, and not waiting to be collected.
+    fn runs(pid: u32) -> bool {
+        matches!(
+            read_stat(Path::new(&format!("/proc/{pid}/stat")), &read_small_file),
+            Stat::Of { running: true, .. }
+        )
+    }
+
+    #[test]
+    fn a_run_ends_what_the_child_left_in_its_group() {
+        // The child ends at once and names the process it leaves, which holds no output.
+        let argv: Vec<String> = ["sh", "-c", "sleep 1000 >/dev/null 2>&1 & echo $!"]
+            .map(String::from)
+            .to_vec();
+        let spec = spec(&argv, NO_LIMIT);
+        let plain = run(&spec).unwrap();
+        let Ok(HarnessOutcome::Completed(guarded)) = run_guarded(&spec) else {
+            panic!("the guarded run did not end");
+        };
+        for outcome in [plain, guarded] {
+            let left: u32 = outcome.stdout.trim().parse().unwrap();
+            assert!(!runs(left), "process {left} was left running");
+        }
+    }
+
+    /// A collected child's number is free: whoever gets it must not be signalled.
+    #[test]
+    fn a_wait_sees_the_end_and_does_not_collect() {
+        let argv = vec!["true".to_string()];
+        let mut child = spawn_command(&spec(&argv, NO_LIMIT)).unwrap();
+        assert!(wait_within(child.id(), NO_LIMIT).unwrap());
+        assert!(
+            has_ended(child.id()).unwrap(),
+            "no longer there to be asked"
+        );
+        assert!(group_exists(child.id()), "the number is free");
+        assert!(child.wait().unwrap().success());
+    }
+
     #[test]
     fn a_group_of_ended_uncollected_processes_does_not_run() {
         use std::os::unix::process::CommandExt as _;
@@ -1145,8 +1242,27 @@ mod tests {
         )
     }
 
+    /// A `stat` line: the name, the state, the group and, as field 20, the number of threads.
+    fn stat(name: &[u8], state: &str, threads: u32) -> Vec<u8> {
+        let mut line = b"7 (".to_vec();
+        line.extend_from_slice(name);
+        line.extend_from_slice(
+            format!(") {state} 1 {LEADER} 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 {threads} 0 9").as_bytes(),
+        );
+        line
+    }
+
     fn member(state: &str) -> Vec<u8> {
-        format!("7 (a) {state} 1 {LEADER} 1").into_bytes()
+        stat(b"a", state, 1)
+    }
+
+    #[test]
+    fn an_ended_first_thread_beside_others_runs() {
+        let (ended, handing_over) = (member("Z"), stat(b"a", "Z", 2));
+        assert!(!scan(
+            &[&[LEADER, CHILD]],
+            &[(LEADER, &ended), (CHILD, &handing_over)]
+        ));
     }
 
     #[test]
@@ -1187,8 +1303,7 @@ mod tests {
 
     #[test]
     fn a_name_that_is_no_text_is_read() {
-        let mut running = b"7 (aaaaaaaaaaaaaa\xc3) S 1 ".to_vec();
-        running.extend_from_slice(format!("{LEADER} 1").as_bytes());
+        let running = stat(b"aaaaaaaaaaaaaa\xc3", "S", 1);
         let ended = member("Z");
         assert!(!scan(
             &[&[LEADER, CHILD]],
