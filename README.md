@@ -190,7 +190,8 @@ the same lock, the same care for an unfinished last line and the same fsync.
 for crates.io, which users of the library need to be packaged themselves, and the
 `caih` binary (Linux x86_64, static musl) attached to the forge release.
 `.ci/release-build.sh` builds both files; it is run by the `cidr` release flow
-(never by hand for a real release cut).
+(never by hand for a real release cut). The library depends on `cfrgl`, so
+`cfrgl` has to be on crates.io before the library can be packaged.
 
 ## Checks
 
