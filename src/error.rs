@@ -139,6 +139,14 @@ impl fmt::Display for ErrorKind {
     }
 }
 
+/// What a launcher records when it starts nothing because a server's variable is missing: our own
+/// refusal. The variable's name is in the [`MissingEnv`](crate::MissingEnv) it prints.
+impl From<&crate::MissingEnv> for ErrorInfo {
+    fn from(_: &crate::MissingEnv) -> Self {
+        Self::new(ErrorKind::Unsupported)
+    }
+}
+
 /// Structured error record: enum kind plus optional numbers. Contains no free text by
 /// construction. Every field beside `kind` may be absent, so older records stay readable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

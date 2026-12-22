@@ -30,7 +30,8 @@ whole file at one kind it does not know, `unsupported` included. `parse` does no
 the entries for `Spec.env`: those variables and no other, on top of the minimal
 environment. A variable that is not set, is empty, is not text or is removed by
 the launch is refused by server and name, never with a value, and the launcher
-starts nothing and exits 2. Printing a `Spec` shows the names of its variables
+starts nothing, records `ErrorInfo::from(&missing)` (kind `unsupported`) and
+exits 2. Printing a `Spec` shows the names of its variables
 only. `claude` hands its environment on to its servers (tried with 2.1.354);
 with `--safe-mode`, which the confined launches set, it starts none.
 

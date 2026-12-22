@@ -7,7 +7,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use caih::proc::{self, Spec};
-use caih::{RequiresEnv, required_env};
+use caih::{ErrorInfo, RequiresEnv, required_env};
 
 const MARKER: &str = "marker-7f3a-value";
 /// These tests are not about time: a budget that cannot run out, however busy the machine.
@@ -37,6 +37,8 @@ fn a_missing_or_empty_variable_is_refused_by_server_and_name() {
         let said = format!("{error} {error:?}");
         assert!(said.contains("not set or is empty"), "{said}");
         assert!(!said.contains(MARKER), "{said}");
+        let recorded = serde_json::to_string(&ErrorInfo::from(&error)).unwrap();
+        assert_eq!(recorded, r#"{"kind":"unsupported"}"#);
     }
 }
 
