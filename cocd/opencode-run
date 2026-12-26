@@ -8,6 +8,7 @@
 # so retries keep their context, and a reviewer sends corrections by calling
 # opencode-run again with the same title and a feedback file as <brief-file>.
 # MUSE_MODEL / QWEN_MODEL override the models. The local Qwen fallback is OFF by default (slow); QWEN_FALLBACK=1 enables it.
+# A run that reaches its time limit (3h, the local model 6h) ends with exit 124; an empty or missing brief with exit 2.
 # Logs go to OPENCODE_RUN_LOG_DIR (default ~/.local/state/opencode-run). Settings, if any, are read from the shell file
 # COCD_SETTINGS (default ~/.config/caih/cocd.sh).
 # Env var names keep the old MUSE_ prefix (MUSE_MODEL, MUSE_FREE_MODEL, MUSE_START_WATCHDOG, ...) on purpose.
@@ -16,6 +17,12 @@ conf=${COCD_SETTINGS:-${XDG_CONFIG_HOME:-$HOME/.config}/caih/cocd.sh}
 # shellcheck source=/dev/null
 if [ -f "$conf" ]; then . "$conf"; fi
 title=$1; dir=$2; brief=$3; max=${4:-12}
+# The brief is read here, before any cd, so a relative path works.
+if ! text=$(cat -- "$brief") || [ -z "${text//[[:space:]]/}" ]; then
+  echo "opencode-run: brief file is missing or empty: $brief" >&2
+  exit 2
+fi
+list_limit=${MUSE_START_WATCHDOG:-90}
 # Default model: Muse on OpenCode Go. Override with MUSE_MODEL.
 # The free tier is OPT-IN: it is tried first (with its shared cooldown after a 429) only when MUSE_FREE_MODEL names a model explicitly.
 # Startup watchdog: if opencode creates no session within MUSE_START_WATCHDOG seconds (default 90), exactly this run's own process group is killed and the run is retried
@@ -30,7 +37,8 @@ lock=${XDG_RUNTIME_DIR:-/tmp}/opencode-run-qwen.lock
 logdir=${OPENCODE_RUN_LOG_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/opencode-run}
 mkdir -p "$logdir"
 log=$logdir/opencode-$title.log
-failed() { tail -n 40 "$log" | grep -q -i -E 'rate limit|429|capacity|usage limit|FreeUsageLimit|ECONNRESET|timed out|Model unavailable'; }
+# failed: judged on the lines of the current attempt only (from byte $attempt_at of the log).
+failed() { tail -c "+$((attempt_at + 1))" "$log" | tail -n 40 | grep -q -i -E 'rate limit|429|capacity|usage limit|FreeUsageLimit|ECONNRESET|timed out|Model unavailable'; }
 run() {
   local session_id
   local -a session_args=()
@@ -39,7 +47,7 @@ run() {
   # A failed lookup must not silently create a replacement session.
   if ! session_id=$(
     set -o pipefail
-    ( cd "$dir" && opencode session list --standalone --format json --max-count 200 ) |
+    ( cd "$dir" && timeout -k 5 "$list_limit" opencode session list --standalone --format json --max-count 200 ) |
       python3 -c 'import json, pathlib, sys
 titles = {sys.argv[1], sys.argv[2]}
 directory = pathlib.Path(sys.argv[3]).resolve()
@@ -56,19 +64,20 @@ for session in sessions:
     return 1
   fi
   [ -n "$session_id" ] && session_args=(--session "$session_id")
+  # CKG_PROFILE names the access profile of ckg, a knowledge base tool; without ckg the variable does nothing.
   # Startup watchdog: launch in the background in a fresh process group (setsid)
   # so a stalled start can be killed precisely, without touching other tasks.
   # $! is the setsid leader pid, i.e. the new process group id.
   local start_ms deadline ping pid hung=0
   start_ms=$(date +%s%3N)
-  ( cd "$dir" && exec env CKG_PROFILE=free-provider setsid timeout "$2" opencode run --standalone --auto -m "$1" "${session_args[@]}" --title "opencode-$title" "$(cat "$brief")" ) >> "$log" 2>&1 &
+  ( cd "$dir" && exec env CKG_PROFILE=free-provider setsid timeout -k 30 "$2" opencode run --standalone --auto -m "$1" "${session_args[@]}" --title "opencode-$title" -- "$text" ) >> "$log" 2>&1 &
   pid=$!
   deadline=$(( start_ms + ${MUSE_START_WATCHDOG:-90} * 1000 ))
   ping=${MUSE_START_POLL:-5}
   # A run is alive once a session with this title and directory shows an
   # `updated` timestamp at/after the launch. No session => hung during startup.
   while kill -0 "$pid" 2>/dev/null; do
-    if ( cd "$dir" && opencode session list --standalone --format json --max-count 200 ) 2>> "$log" |
+    if ( cd "$dir" && timeout -k 5 "$list_limit" opencode session list --standalone --format json --max-count 200 ) 2>> "$log" |
       python3 -c 'import json, pathlib, sys
 titles = {sys.argv[1], sys.argv[2]}
 directory, since = pathlib.Path(sys.argv[3]).resolve(), int(sys.argv[4])
@@ -110,8 +119,15 @@ for i in $(seq 1 "$max"); do
     if flock -n 9; then model=$qwen; limit=6h; qwen_used=1; fi
   fi
   echo "=== attempt $i model $model $(date -Is)" >> "$log"
+  attempt_at=$(wc -c < "$log")
+  began=$(date +%s)
   run "$model" "$limit"; rc=$?
   [ "$model" = "$qwen" ] && flock -u 9 2>/dev/null
+  # The time limit ends the run: 124, or 137 when the process had to be killed after it. No retry.
+  if [ "$rc" -eq 124 ] || { [ "$rc" -eq 137 ] && [ $(( $(date +%s) - began )) -ge $(( ${limit%h} * 3600 )) ]; }; then
+    echo "=== time limit $limit reached ($model) $(date -Is)" | tee -a "$log" >&2
+    exit 124
+  fi
   if [ "$rc" -eq 125 ]; then
     if [ "$hang_retried" = 0 ]; then
       hang_retried=1
