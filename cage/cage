@@ -23,33 +23,39 @@ for p in "${path[@]}"; do case $p in /*) PATH+=${PATH:+:}$p ;; esac; done
 export PATH
 for need in bwrap pasta python3 ip nsenter; do type -P "$need" >/dev/null || die "$need is missing" 127; done
 case $dir in /*) ;; *) die "DIR must be an absolute path: $dir" ;; esac
+for p in "${path[@]}"; do case ${p%/}/ in "${dir%/}"/*) die "DIR holds a directory of PATH: $p" ;; esac; done  # before a program is started
 [ -d "$dir" ] && [ "$(realpath -- "$dir")" = "$dir" ] || die "DIR is not a directory, or a link leads to it: $dir"
-# apart WHAT PATH: DIR neither holds PATH nor lies in it, nor does it hold a link on the way there: who can write DIR
-# could turn such a link elsewhere for the next run.
+# apart WHAT PATH...: DIR neither holds PATH nor lies in it, nor does it hold a link on the way there: who can write DIR
+# could turn such a link elsewhere for the next run. Walks PATH as the kernel does, link by link.
 apart() {
-  local at='' rest part target steps=0
-  rest=$(realpath -ms -- "$2")
-  while rest=${rest#/}; [ -n "$rest" ]; do
-    part=${rest%%/*}; rest=${rest#"$part"}
-    if [ -L "$at/$part" ]; then
-      case $at/$part in "${dir%/}"/*) die "DIR holds a link to $1: $at/$part" ;; esac
-      [ $((steps += 1)) -le 40 ] || die "too many links: $2"
-      target=$(readlink -- "$at/$part")
-      case $target in /*) ;; *) target=$at/$target ;; esac
-      rest=$(realpath -ms -- "$target$rest"); at=''
-    else
-      at+=/$part
-    fi
-  done
-  for target in "$at" "$(realpath -m -- "$2")"; do
-    case $dir/ in "${target%/}"/*) die "DIR lies in $1: $target" ;; esac
-    case ${target%/}/ in "${dir%/}"/*) die "DIR holds $1: $target" ;; esac
+  local what=$1 path at rest part target steps; shift
+  for path in "$@"; do
+    case $path in /*) ;; *) path=$PWD/$path ;; esac
+    at=''; rest=$path; steps=0
+    while rest=${rest#/}; [ -n "$rest" ]; do
+      part=${rest%%/*}; rest=${rest#"$part"}
+      case $part in '' | .) continue ;; ..) at=${at%/*}; continue ;; esac
+      if [ -L "$at/$part" ]; then
+        case $at/$part in "${dir%/}"/*) die "DIR holds a link to $what: $at/$part" ;; esac
+        [ $((steps += 1)) -le 40 ] || die "too many links: $path"
+        target=$(readlink -- "$at/$part")
+        case $target in /*) at='' ;; esac
+        rest=/$target$rest
+      else
+        at+=/$part
+        # Also what lies in DIR and is left again by "..": it could become a link.
+        case $at in "${dir%/}"/*) die "DIR holds $what: $at" ;; esac
+      fi
+    done
+    case $dir/ in "$at"/*) die "DIR lies in $what: $at" ;; esac
+    case $at/ in "${dir%/}"/*) die "DIR holds $what: $at" ;; esac
   done
 }
 for d in /usr /etc /opt /nix /bin /sbin /lib /lib64 /proc /sys /dev /run /boot; do apart "the system" "$d"; done
 here=$(dirname "$(realpath -- "$0")"); shell=$(realpath -- "$BASH")
-apart "the cage itself" "$0"; apart "the cage itself" "$here"; apart "the shell" "$shell"
-IFS=: read -ra path <<<"$PATH"; for p in "${path[@]}"; do apart "a directory of PATH" "$p"; done
+apart "the cage itself" "$0" "$here" "$here/start.py"; apart "the shell" "$BASH"
+IFS=: read -ra path <<<"$PATH"; apart "a directory of PATH" "${path[@]}"
+for p in bash bwrap pasta python3 ip nsenter realpath readlink dirname basename; do apart "a program of the cage" "$(type -P "$p")"; done
 home=$(realpath -- "$HOME")
 case $home/ in "${dir%/}"/*) die "DIR holds the home directory: $dir" ;; esac
 case $dir in /tmp | /var | /var/tmp) die "DIR is shared by everyone: $dir" ;; esac
@@ -57,7 +63,7 @@ case $dir in /tmp | /var | /var/tmp) die "DIR is shared by everyone: $dir" ;; es
 name=${harness##*/}
 [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "not a harness name: $name"
 settings=${CAGE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/caih/cage}
-apart "the settings of the cage" "$settings"
+apart "the settings of the cage" "$settings/$name.sh" "$settings"
 [ -f "$settings/$name.sh" ] || die "no settings for $name ($settings/$name.sh)"
 program=''; see=(); write=(); pass=(); lan=''
 # shellcheck source=/dev/null
@@ -67,8 +73,8 @@ program=''; see=(); write=(); pass=(); lan=''
 case $harness in
   */*) [ "$(realpath -- "$harness" 2>/dev/null)" = "$(realpath -- "$program")" ] || die "$harness is not the program of $name" ;;
 esac
-program=$(realpath -- "$(dirname -- "$program")")/$(basename -- "$program")
 apart "the program" "$program"
+program=$(realpath -- "$(dirname -- "$program")")/$(basename -- "$program")
 
 args=(--unshare-user --unshare-ipc --unshare-uts --unshare-pid --unshare-net --die-with-parent --new-session)
 for d in /usr /etc /opt /nix /bin /sbin /lib /lib64; do

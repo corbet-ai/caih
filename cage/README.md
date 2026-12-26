@@ -20,6 +20,9 @@ counts, `CAGE_DIR` names another folder), a shell file that runs outside the cag
     TOOL_KEY=$(pass show tool)
     lan=1                             # only when it must reach a private network
 
+`DIR` should be a folder made for this one job. The cage refuses one that holds, or holds a link to, anything it
+relies on (its settings, its programs, a shown path).
+
 What it does not hold:
 
 - The internet is open: what the model can read, it can also send away.

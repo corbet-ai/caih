@@ -92,9 +92,15 @@ refused directory-inside-see cage "$t/home/tools/sub" "$t/home/tools/probe"
 refused directory-holds-settings cage "$t/home/.config" "$t/home/tools/probe"
 mkdir -p "$t/real" "$t/linked"; mv "$t/home/.config/caih/cage" "$t/real/cage"; ln -s "$t/real/cage" "$t/linked/cage"; ln -s "$t/linked/cage" "$t/home/.config/caih/cage"
 refused directory-holds-link-to-settings cage "$t/linked" "$t/home/tools/probe"
+# A link in DIR on the way to the settings, left again by "..", and one from the settings file itself.
+mkdir -p "$t/real/sub/deep" "$t/direct"; ln -s "$t/real/sub/deep" "$t/job/lnk"; ln -s "$t/real/cage/probe.sh" "$t/job/set"; ln -s "$t/job/set" "$t/direct/probe.sh"
+refused link-left-by-dots env CAGE_DIR="$t/job/lnk/../../cage" HOME="$t/home" "$BASH" "$here/cage" "$t/job" probe
+refused settings-file-through-dir env CAGE_DIR="$t/direct" HOME="$t/home" "$BASH" "$here/cage" "$t/job" probe
+rm "$t/job/lnk" "$t/job/set"
 check settings-through-links "$(cage "$t/job" probe one >/dev/null 2>&1; echo $?)" 7
 refused directory-holds-the-cage cage "$here" "$t/home/tools/probe"
 mkdir "$t/bin"; printf '#!/bin/sh\ntouch "%s"\n' "$t/job/ran" > "$t/bin/bash"; chmod +x "$t/bin/bash"; cp "$t/bin/bash" "$t/job/bash"
+cp "$t/bin/bash" "$t/bin/realpath"
 refused directory-on-path env PATH="$t/bin:$PATH" HOME="$t/home" CAGE_DIR="$t/real/cage" "$BASH" "$here/cage" "$t/bin" probe
 printf '#!/bin/sh\ntouch "%s"\n' "$t/job/foreign" > "$t/job/bash"
 got=$(cd "$t/job"; env PATH=".::$PATH" HOME="$t/home" CAGE_DIR="$t/real/cage" "$BASH" "$here/cage" "$t/job" probe >/dev/null 2>&1; echo $?)
