@@ -28,7 +28,7 @@ environment = [
 ]
 login = "The user sets FLA_BASE_URL, CLAUDE_FLA_EMAIL and CLAUDE_FLA_PASSWORD, each also as <name>_COMMAND (environment or the clcd settings file); the launcher logs into $FLA_BASE_URL/api/auth/login and fetches the unified API key into process memory only."
 quota_reading = "none"
-notes = "Launcher must be on PATH or CAI_PATH. Script warning: FreeLLMAPI pool providers see every prompt, so never pass secrets or personal data. Uses isolated CLAUDE_CONFIG_DIR under $CLAUDE_FLA_HOME/<name> (default $HOME/.local/state/claude-fla/default), unsets ANTHROPIC_API_KEY, and execs `claude \"$@\"`. Requires curl, python3, and claude on PATH. Headless run was not executed against a model; exact headless invocation, JSON field names, and underlying claude exit codes are unverified."
+notes = "Launcher must be on PATH or CAI_PATH. Script warning: FreeLLMAPI pool providers see every prompt, so never pass secrets or personal data. Uses isolated CLAUDE_CONFIG_DIR under $CLAUDE_FLA_HOME/<name> (default $HOME/.local/state/claude-fla/default), unsets ANTHROPIC_API_KEY, and execs `claude \"$@\"`. Writes attribution-disabling settings via jq on every start. Requires curl, jq, python3, and claude on PATH. Headless run was not executed against a model; exact headless invocation, JSON field names, and underlying claude exit codes are unverified."
 
 env_extra = ["CLAUDE_FLA_NAME", "FLA_BASE_URL", "CLCD_SETTINGS", "FLA_BASE_URL_COMMAND", "CLAUDE_FLA_EMAIL_COMMAND", "CLAUDE_FLA_PASSWORD_COMMAND"]
 env_unset = ["ANTHROPIC_API_KEY"]

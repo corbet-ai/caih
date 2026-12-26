@@ -14,7 +14,8 @@ providers as data, called by three names (symlinks):
     claude-fla models
 
 Each worker name has its own Claude config directory. Needs `claude` on PATH;
-`claude-go` needs `jq`, `claude-fla` needs `curl` and `python3`.
+all three need `jq`, `claude-fla` also `curl` and `python3`.
+Every start writes into that directory's `settings.json` that commits and pull requests carry no AI attribution.
 
 ## Settings
 

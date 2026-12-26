@@ -26,7 +26,7 @@ environment = [
 ]
 login = "The user sets the provider key, or a command that prints it (CLAUDE_FREE_MODELSCOPE_KEY, CLAUDE_FREE_LONGCAT_KEY and _URL, each with a _COMMAND form; environment or the clcd settings file); it stays in process memory only."
 quota_reading = "none"
-notes = "Launcher must be on PATH or configured in local launchers.toml. Routes direct free-tier providers (--provider longcat, --provider modelscope) through Claude Code with isolated CLAUDE_CONFIG_DIR and unsets ANTHROPIC_API_KEY. Free providers may retain prompts; public zone only."
+notes = "Launcher must be on PATH or configured in local launchers.toml. Writes attribution-disabling settings via jq on every start. Requires jq and claude on PATH. Routes direct free-tier providers (--provider longcat, --provider modelscope) through Claude Code with isolated CLAUDE_CONFIG_DIR and unsets ANTHROPIC_API_KEY. Free providers may retain prompts; public zone only."
 
 env_extra = ["CLAUDE_FREE_NAME", "CLCD_SETTINGS", "CLAUDE_FREE_MODELSCOPE_KEY_COMMAND", "CLAUDE_FREE_LONGCAT_KEY_COMMAND", "CLAUDE_FREE_LONGCAT_URL_COMMAND"]
 env_unset = ["ANTHROPIC_API_KEY"]

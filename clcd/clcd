@@ -81,13 +81,11 @@ if [ "$list" = 1 ]; then
 fi
 
 mkdir -p "$cfg"
-if [ "$me" = claude-go ]; then
-  # No AI attribution in commits: the worker's own config directory does not inherit ~/.claude/settings.json,
-  # so the setting is written here on every start.
-  st=$cfg/settings.json
-  [ -s "$st" ] || echo '{}' > "$st"
-  jq '.attribution = {commit: "", pr: "", sessionUrl: false} | .includeCoAuthoredBy = false' "$st" > "$st.new" && mv "$st.new" "$st"
-fi
+# No AI attribution in commits: the worker's own config directory does not inherit ~/.claude/settings.json,
+# so the setting is written here on every start.
+st=$cfg/settings.json
+[ -s "$st" ] || echo '{}' > "$st"
+jq '.attribution = {commit: "", pr: "", sessionUrl: false} | .includeCoAuthoredBy = false' "$st" > "$st.new" && mv "$st.new" "$st"
 if [ "$me" = claude-fla ]; then export NODE_EXTRA_CA_CERTS=${NODE_EXTRA_CA_CERTS:-/etc/ssl/certs/ca-certificates.crt}; fi
 
 export CLAUDE_CONFIG_DIR=$cfg
