@@ -16,6 +16,7 @@ set -u
 conf=${COCD_SETTINGS:-${XDG_CONFIG_HOME:-$HOME/.config}/caih/cocd.sh}
 # shellcheck source=/dev/null
 if [ -f "$conf" ]; then . "$conf"; fi
+[ $# -ge 3 ] || { echo "usage: opencode-run <title> <workdir> <brief-file> [max-attempts]" >&2; exit 2; }
 title=$1; dir=$2; brief=$3; max=${4:-12}
 # The brief is read here, before any cd, so a relative path works.
 if ! text=$(cat -- "$brief") || [ -z "${text//[[:space:]]/}" ]; then
