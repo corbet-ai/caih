@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Export the human-readable part of a Claude Code session transcript.
+
+Usage: chat-export <session.jsonl> <out.md> [title]
+
+Keeps only the user's messages and Claude's text replies, in order, with
+timestamps. Drops tool calls, tool outputs, system reminders and hook
+context, so the record holds no command output.
+
+CHAT_EXPORT_SPEAKER names the user in the record (default "User"); CHAT_EXPORT_NOTE is added to its head.
+"""
+import json, os, re, sys
+
+src, out = sys.argv[1], sys.argv[2]
+title = sys.argv[3] if len(sys.argv) > 3 else "Conversation record"
+strip = re.compile(r"<(system-reminder|local-command[^>]*|command-[a-z-]+|task-notification)>.*?</\1>", re.S)
+
+speaker = os.environ.get("CHAT_EXPORT_SPEAKER") or "User"
+note = os.environ.get("CHAT_EXPORT_NOTE", "")
+entries = []
+for line in open(src, encoding="utf-8"):
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    if e.get("isMeta") or e.get("isCompactSummary"):
+        continue
+    msg = e.get("message") or {}
+    role, content = msg.get("role"), msg.get("content")
+    ts = (e.get("timestamp") or "")[:16].replace("T", " ")
+    texts = []
+    if isinstance(content, str):
+        texts.append(content)
+    elif isinstance(content, list):
+        for b in content:
+            if isinstance(b, dict) and b.get("type") == "text":
+                texts.append(b.get("text", ""))
+    text = strip.sub("", "\n".join(texts)).strip()
+    if not text or text.startswith("[Request interrupted"):
+        continue
+    if role == "user" and e.get("type") == "user":
+        entries.append((ts, speaker, text))
+    elif role == "assistant":
+        if entries and entries[-1][1] == "Claude" and entries[-1][0][:13] == ts[:13]:
+            entries[-1] = (entries[-1][0], "Claude", entries[-1][2] + "\n\n" + text)
+        else:
+            entries.append((ts, "Claude", text))
+
+first = entries[0][0] if entries else ""
+last = entries[-1][0] if entries else ""
+with open(out, "w", encoding="utf-8") as f:
+    f.write(f"---\ntitle: {title}\ndate: {first[:10]}\ntags:\n  - conversation\n---\n\n")
+    f.write(f"# {title}\n\nVerbatim messages of Claude Code session `{src.rsplit('/',1)[-1].removesuffix('.jsonl')}` "
+            f"({first} to {last} UTC); tool calls, outputs and system context omitted."
+            + (f" {note}" if note else "") + "\n\n")
+    for ts, who, text in entries:
+        f.write(f"## {who} · {ts}\n\n{text}\n\n")
+print(f"{out}: {len(entries)} messages, {first} to {last}")
