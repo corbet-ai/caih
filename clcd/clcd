@@ -24,6 +24,8 @@ value() {
   else return 1; fi
 }
 need() { value "$1" || die "neither $1 nor ${1}_COMMAND gives a value"; }
+# A bearer header as a curl config line, for `curl -K -`: a secret never stands in an argument list.
+bearer() { local t=${1//\\/\\\\}; t=${t//\"/\\\"}; printf 'header = "authorization: Bearer %s"\n' "$t"; }
 
 # The three names. A provider of claude-free is one row in free_provider.
 free_provider() {
@@ -70,13 +72,13 @@ case $me in
     token=$(FLA_E=$email FLA_P=$password python3 -I -c 'import json,os; print(json.dumps({"email":os.environ["FLA_E"],"password":os.environ["FLA_P"]}))' \
       | curl -fs -m 15 -H 'content-type: application/json' --data @- "$url/api/auth/login" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d.get("token") or d.get("access_token") or "")')
     [ -n "$token" ] || die "login failed"
-    key=$(curl -fs -m 15 -H "authorization: Bearer $token" "$url/api/settings/api-key" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d.get("apiKey") or d.get("api_key") or d.get("key") or "")')
+    key=$(bearer "$token" | curl -K - -fs -m 15 "$url/api/settings/api-key" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d.get("apiKey") or d.get("api_key") or d.get("key") or "")')
     unset token email password
     cfg=$home/$name ;;
 esac
 [ -n "$key" ] && [ -n "$url" ] || die "empty key or address"
 if [ "$list" = 1 ]; then
-  curl -fs -m 20 -H "authorization: Bearer $key" "$url/v1/models" | python3 -I -c 'import json,sys; [print(m.get("id")) for m in json.load(sys.stdin).get("data",[])]'
+  bearer "$key" | curl -K - -fs -m 20 "$url/v1/models" | python3 -I -c 'import json,sys; [print(m.get("id")) for m in json.load(sys.stdin).get("data",[])]'
   exit 0
 fi
 
@@ -100,5 +102,6 @@ export ANTHROPIC_MODEL=$model ANTHROPIC_DEFAULT_OPUS_MODEL=$model ANTHROPIC_DEFA
 export ANTHROPIC_SMALL_FAST_MODEL=$model CLAUDE_CODE_SUBAGENT_MODEL=$model
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 # An outside model asks a knowledge base (ckg) as one: never with the profile of the session that starts it.
+# CKG_PROFILE names the access profile of ckg, a knowledge base tool; without ckg the variable does nothing.
 export CKG_PROFILE=free-provider
 exec claude --settings '{"env":{"CKG_PROFILE":"free-provider"}}' "$@"

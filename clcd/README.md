@@ -31,3 +31,5 @@ The file is a shell file; write `: "${NAME:=value}"` so that the environment win
 | `FLA_BASE_URL`, `CLAUDE_FLA_EMAIL`, `CLAUDE_FLA_PASSWORD` | `claude-fla`: the pool and its admin login |
 
     : "${CLAUDE_GO_KEY_COMMAND:=pass show opencode-go}"
+
+Offline test: `bash clcd/test-clcd.sh`.
