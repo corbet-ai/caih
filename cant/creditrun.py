@@ -26,7 +26,11 @@ SETTINGS = Path(os.environ.get("CANT_SETTINGS") or Path(os.environ.get("XDG_CONF
 
 def load_settings() -> dict:
     try:
-        return tomllib.loads(SETTINGS.read_text(encoding="utf-8"))
+        text = SETTINGS.read_text(encoding="utf-8")
+        if "sk-ant-" in text:  # the file may be world-readable: it names a command that prints the key, never the key
+            print(f"creditrun: {SETTINGS} holds something that looks like an API key; use key_command", file=sys.stderr)
+            sys.exit(2)
+        return tomllib.loads(text)
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as e:

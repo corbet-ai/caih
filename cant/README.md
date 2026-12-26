@@ -31,7 +31,7 @@ spending cap (`--max-usd`).
 ## Settings
 
 The key comes from `CREDITRUN_KEY` or `CREDITRUN_KEY_COMMAND`, which win, or else from the file
-`~/.config/caih/cant.toml` (or `CANT_SETTINGS`):
+`~/.config/caih/cant.toml` (or `CANT_SETTINGS`), which is refused when a key stands in it:
 
 ```toml
 default_org = "work"

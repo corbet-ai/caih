@@ -171,5 +171,24 @@ class ReadKey(unittest.TestCase):
         self.assertEqual(self.key({"CREDITRUN_KEY_COMMAND": "echo from-env-command"}), "from-env-command")
 
 
+class SettingsFile(unittest.TestCase):
+    def load(self, text):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "cant.toml"
+            path.write_text(text)
+            with mock.patch.object(cr, "SETTINGS", path):
+                return cr.load_settings()
+
+    def test_a_command_is_fine(self):
+        self.assertEqual(self.load('default_org = "one"\n'), {"default_org": "one"})
+
+    def test_a_key_is_refused_and_not_shown(self):
+        err = io.StringIO()
+        with self.assertRaises(SystemExit) as e, redirect_stderr(err):
+            self.load('[orgs.one]\nkey_command = "echo sk-ant-made-up"\n')
+        self.assertEqual(e.exception.code, 2)
+        self.assertNotIn("made-up", err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

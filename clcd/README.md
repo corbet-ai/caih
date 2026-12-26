@@ -32,4 +32,16 @@ The file is a shell file; write `: "${NAME:=value}"` so that the environment win
 
     : "${CLAUDE_GO_KEY_COMMAND:=pass show opencode-go}"
 
-Offline test: `bash clcd/test-clcd.sh`.
+## A worker on another machine
+
+    clcd meter [--claude CMD] <ssh-destination>
+    clcd start [--claude CMD] [--model M] [--cwd DIR] [--max-util U] [--small] <ssh-destination> <brief-file> [-- <claude args>]
+
+`meter` makes one tiny call with the Claude Code login of that machine and prints the
+fullest window of its plan and when it resets. `start` reads the meter first: above `U`
+(default 0.9) it starts nothing and exits 4, unless `--small` is given; at the limit it
+never starts. `CMD` is the shell command that starts Claude Code there (default `CLCD_CLAUDE`,
+else `claude`), for a machine with several logins: `--claude "env CLAUDE_CONFIG_DIR=<dir> claude"`. A worker cut off at the limit loses its context. Needs `ssh`, `python3`
+and `base64` here, `bash`, `base64` and `claude` there.
+
+Offline tests: `bash clcd/test-clcd.sh`, `bash clcd/test-remote.sh`.
