@@ -90,6 +90,27 @@ mkdir -p "$t/home/tools/sub" "$t/elsewhere"; cp "$t/home/tools/probe" "$t/elsewh
 refused same-name-elsewhere cage "$t/job" "$t/elsewhere/probe"
 refused directory-inside-see cage "$t/home/tools/sub" "$t/home/tools/probe"
 refused directory-holds-settings cage "$t/home/.config" "$t/home/tools/probe"
+mkdir -p "$t/real" "$t/linked"; mv "$t/home/.config/caih/cage" "$t/real/cage"; ln -s "$t/real/cage" "$t/linked/cage"; ln -s "$t/linked/cage" "$t/home/.config/caih/cage"
+refused directory-holds-link-to-settings cage "$t/linked" "$t/home/tools/probe"
+check settings-through-links "$(cage "$t/job" probe one >/dev/null 2>&1; echo $?)" 7
+refused directory-holds-the-cage cage "$here" "$t/home/tools/probe"
+mkdir "$t/bin"; printf '#!/bin/sh\ntouch "%s"\n' "$t/job/ran" > "$t/bin/bash"; chmod +x "$t/bin/bash"; cp "$t/bin/bash" "$t/job/bash"
+refused directory-on-path env PATH="$t/bin:$PATH" HOME="$t/home" CAGE_DIR="$t/real/cage" "$BASH" "$here/cage" "$t/bin" probe
+printf '#!/bin/sh\ntouch "%s"\n' "$t/job/foreign" > "$t/job/bash"
+got=$(cd "$t/job"; env PATH=".::$PATH" HOME="$t/home" CAGE_DIR="$t/real/cage" "$BASH" "$here/cage" "$t/job" probe >/dev/null 2>&1; echo $?)
+check no-foreign-shell "$got$([ -e "$t/job/foreign" ] && echo " foreign")" 7; rm -f "$t/job/bash"
+# Every address of this machine is closed, with lan=1 too. Needs a second one besides that of the default route.
+main=$(ip -4 -j route get 1.1.1.1 | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[0]["prefsrc"])')
+second=$(ip -4 -j addr | python3 -I -c 'import json,sys; print(next((a["local"] for l in json.load(sys.stdin) for a in l["addr_info"] if a["local"] != sys.argv[1] and not a["local"].startswith("127.")), ""))' "$main")
+if [ -n "$second" ]; then
+  python3 -I -c 'import socket,sys,time; s=socket.create_server((sys.argv[1],0)); open(sys.argv[2],"w").write(str(s.getsockname()[1])); time.sleep(60)' "$second" "$t/port2" & other=$!
+  for _ in $(seq 50); do [ -s "$t/port2" ] && break; sleep 0.1; done
+  printf '#!/usr/bin/env bash\nexec 3<>"/dev/tcp/%s/%s" && exit 9; exit 8\n' "$second" "$(cat "$t/port2")" > "$t/home/tools/dial"; chmod +x "$t/home/tools/dial"
+  printf 'program=%q; see=(%q); lan=1\n' "$t/home/tools/dial" "$t/home/tools" > "$t/real/cage/dial.sh"
+  check second-address-open-outside "$(bash "$t/home/tools/dial" 2>/dev/null; echo $?)" 9
+  check second-address-closed-inside "$(cage "$t/job" dial 2>/dev/null; echo $?)" 8
+  kill "$other"
+else echo "SKIP second-address: this machine has one address"; fi
 refused shared-directory cage /tmp "$t/home/tools/probe"
 refused system-directory cage /usr/lib "$t/home/tools/probe"
 # Without a network of its own the harness never starts, neither when connecting fails nor when start.py is killed.

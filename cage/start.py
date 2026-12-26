@@ -1,4 +1,4 @@
-"""start.py LAN NAMES BWRAP-ARGUMENT...: the last step of `cage`. Starts bwrap with an empty network and a gate in front
+"""start.py SHELL LAN NAMES BWRAP-ARGUMENT...: the last step of `cage`. Starts bwrap with an empty network and a gate in front
 of the harness, connects that network to the internet from outside, and only then opens the gate. Exits like the harness."""
 import ctypes
 import fcntl
@@ -11,7 +11,8 @@ import subprocess
 import sys
 
 DNS = "169.254.53.53"  # inside; pasta passes questions to it on to the resolver of this machine
-PRIVATE = ["10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"]
+PRIVATE = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16",
+           "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4"]
 NS_GET_USERNS = 0xB701  # the user namespace that owns a namespace
 # Opens on the word "go" and on nothing else: when start.py dies, the end of the pipe is not a permission.
 GATE = 'IFS= read -r word <&"$0" && [ "$word" = go ] || exit 125; eval "exec $0<&-"; exec "$@"'
@@ -44,7 +45,7 @@ def resolver():
                     address = ipaddress.ip_address(words[1])
                 except ValueError:
                     continue
-                if address.version == 4 and not address.is_loopback:
+                if address.version == 4 and not address.is_loopback and not address.is_unspecified:
                     return words[1]
     refuse("no IPv4 name server found")
 
@@ -69,6 +70,11 @@ def connect(pid, lan):
     way = ["dev", default["dev"]] + (["via", default["gateway"], "onlink"] if "gateway" in default else [])
     ip("route", "replace", "default", *way)
     ip("route", "add", DNS + "/32", *way)
+    # pasta connects from this machine: every address of it is closed one by one, public ones too.
+    here = subprocess.run(["ip", "-4", "-j", "addr"], check=True, **{**quiet, "stdout": subprocess.PIPE}).stdout
+    for link in json.loads(here):
+        for a in link.get("addr_info", []):
+            ip("route", "replace", "unreachable", a["local"] + "/32")
     if lan:
         return
     for r in routes:
@@ -79,7 +85,7 @@ def connect(pid, lan):
 
 
 def main():
-    lan, names, args = sys.argv[1] == "1", sys.argv[2].split(), sys.argv[3:]
+    shell, lan, names, args = sys.argv[1], sys.argv[2] == "1", sys.argv[3].split(), sys.argv[4:]
     new_keyring()
     info, info_child = os.pipe()
     go_child, go = os.pipe()
@@ -89,7 +95,7 @@ def main():
     target = os.path.realpath("/etc/resolv.conf")
     cut = args.index("--")
     command = ["bwrap", "--info-fd", str(info_child), *args[:cut], "--ro-bind-data", str(dns), target,
-               "--", "/usr/bin/env", "bash", "-c", GATE, str(go_child), *args[cut + 1:]]
+               "--", shell, "-c", GATE, str(go_child), *args[cut + 1:]]
     # Only the named variables and no other open file reach the harness.
     env = {n: os.environ[n] for n in names if n in os.environ}
     child = subprocess.Popen(command, env=env, pass_fds=(info_child, go_child, dns))
@@ -107,12 +113,15 @@ def main():
     inner = json.loads(text)["child-pid"]
     try:
         connect(inner, lan)
-    except (subprocess.CalledProcessError, StopIteration, OSError) as e:
+    except (subprocess.CalledProcessError, StopIteration, OSError, ValueError, KeyError) as e:
         os.close(go)  # the gate reads the end of the pipe and leaves; nothing of the harness has run
         child.wait()
         said = getattr(e, "stderr", None) or b""
         refuse(f"no network for the cage: {said.decode(errors='replace').strip() or e}")
-    os.write(go, b"go\n")
+    try:
+        os.write(go, b"go\n")
+    except BrokenPipeError:
+        pass  # stopped meanwhile: the status says so
     os.close(go)
     status = child.wait()
     sys.exit(status if status >= 0 else 128 - status)

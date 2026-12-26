@@ -10,8 +10,8 @@ network cannot be made, the harness does not start. The exit status is that of t
 127 mostly come from the cage itself. Linux on x86_64 or aarch64, needs `bwrap`, `pasta`, `python3`,
 `ip` and `nsenter`.
 
-What a harness needs beyond that stands in `~/.config/caih/cage/<harness>.sh` (`CAGE_DIR` names
-another folder), a shell file that runs outside the cage. A harness without one is refused.
+What a harness needs beyond that stands in `~/.config/caih/cage/<harness>.sh` (`XDG_CONFIG_HOME`
+counts, `CAGE_DIR` names another folder), a shell file that runs outside the cage. A harness without one is refused.
 
     program=/opt/tool/bin/tool        # default: the harness as found on PATH
     see=("$HOME/.local/share/tool")   # shown read-only
@@ -24,7 +24,8 @@ What it does not hold:
 
 - The internet is open: what the model can read, it can also send away.
 - What is handed in with `pass`, `see` or `write` is in the model's hands: give it the one key it needs.
-- Where a container forbids a fresh `/proc`, the harness sees the names and arguments of other processes. It
-  cannot stop them or read their variables or files.
+- Where a container forbids a fresh `/proc`, the harness sees the names, arguments, state and mounts of
+  other processes and the open connections of the machine. It cannot stop them or read their variables or files.
+- An address this machine gets while the harness runs is not closed when it is a public one (or with `lan=1`).
 
 Offline test: `bash cage/test-cage.sh`.

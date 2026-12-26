@@ -17,16 +17,39 @@ set -euo pipefail
 die() { echo "cage: $1" >&2; exit "${2:-125}"; }
 [ $# -ge 2 ] || die "usage: cage DIR HARNESS [ARGUMENT...]"
 dir=$1; harness=$2; shift 2
+# Programs are looked up in absolute directories only, here and inside.
+IFS=: read -ra path <<<"$PATH"; PATH=''
+for p in "${path[@]}"; do case $p in /*) PATH+=${PATH:+:}$p ;; esac; done
+export PATH
 for need in bwrap pasta python3 ip nsenter; do type -P "$need" >/dev/null || die "$need is missing" 127; done
 case $dir in /*) ;; *) die "DIR must be an absolute path: $dir" ;; esac
 [ -d "$dir" ] && [ "$(realpath -- "$dir")" = "$dir" ] || die "DIR is not a directory, or a link leads to it: $dir"
-# apart WHAT PATH: DIR neither holds PATH nor lies in it.
+# apart WHAT PATH: DIR neither holds PATH nor lies in it, nor does it hold a link on the way there: who can write DIR
+# could turn such a link elsewhere for the next run.
 apart() {
-  local other; other=$(realpath -m -- "$2")
-  case $dir/ in "${other%/}"/*) die "DIR lies in $1: $other" ;; esac
-  case ${other%/}/ in "${dir%/}"/*) die "DIR holds $1: $other" ;; esac
+  local at='' rest part target steps=0
+  rest=$(realpath -ms -- "$2")
+  while rest=${rest#/}; [ -n "$rest" ]; do
+    part=${rest%%/*}; rest=${rest#"$part"}
+    if [ -L "$at/$part" ]; then
+      case $at/$part in "${dir%/}"/*) die "DIR holds a link to $1: $at/$part" ;; esac
+      [ $((steps += 1)) -le 40 ] || die "too many links: $2"
+      target=$(readlink -- "$at/$part")
+      case $target in /*) ;; *) target=$at/$target ;; esac
+      rest=$(realpath -ms -- "$target$rest"); at=''
+    else
+      at+=/$part
+    fi
+  done
+  for target in "$at" "$(realpath -m -- "$2")"; do
+    case $dir/ in "${target%/}"/*) die "DIR lies in $1: $target" ;; esac
+    case ${target%/}/ in "${dir%/}"/*) die "DIR holds $1: $target" ;; esac
+  done
 }
 for d in /usr /etc /opt /nix /bin /sbin /lib /lib64 /proc /sys /dev /run /boot; do apart "the system" "$d"; done
+here=$(dirname "$(realpath -- "$0")"); shell=$(realpath -- "$BASH")
+apart "the cage itself" "$0"; apart "the cage itself" "$here"; apart "the shell" "$shell"
+IFS=: read -ra path <<<"$PATH"; for p in "${path[@]}"; do apart "a directory of PATH" "$p"; done
 home=$(realpath -- "$HOME")
 case $home/ in "${dir%/}"/*) die "DIR holds the home directory: $dir" ;; esac
 case $dir in /tmp | /var | /var/tmp) die "DIR is shared by everyone: $dir" ;; esac
@@ -45,14 +68,14 @@ case $harness in
   */*) [ "$(realpath -- "$harness" 2>/dev/null)" = "$(realpath -- "$program")" ] || die "$harness is not the program of $name" ;;
 esac
 program=$(realpath -- "$(dirname -- "$program")")/$(basename -- "$program")
-apart "the program" "$program"; apart "the program" "$(realpath -- "$program")"
+apart "the program" "$program"
 
 args=(--unshare-user --unshare-ipc --unshare-uts --unshare-pid --unshare-net --die-with-parent --new-session)
 for d in /usr /etc /opt /nix /bin /sbin /lib /lib64; do
   if [ -L "$d" ]; then args+=(--symlink "$(readlink -- "$d")" "$d"); elif [ -d "$d" ]; then args+=(--ro-bind "$d" "$d"); fi
 done
 # Some containers forbid a fresh /proc. Then the one of the machine is shown: names and arguments of its processes can
-# be read, but nothing else of them, and the harness still has process numbers of its own and can stop none of them.
+# be read, their state and mounts, but not their variables and files, and the harness still has process numbers of its own and can stop none of them.
 if bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc "$(type -P true)" 2>/dev/null; then args+=(--proc /proc); else args+=(--ro-bind /proc /proc); fi
 args+=(--dev /dev --tmpfs /tmp --tmpfs /run --dir "$home")
 for p in "${see[@]}"; do [ -e "$p" ] || die "see: no such path: $p"; apart "a path of see" "$p"; args+=(--ro-bind "$p" "$p"); done
@@ -60,4 +83,4 @@ for p in "${write[@]}"; do [ -e "$p" ] || die "write: no such path: $p"; apart "
 args+=(--bind "$dir" "$dir" --chdir "$dir")
 for v in "${pass[@]}"; do [ -n "${!v:-}" ] || die "pass: $v has no value"; export "${v?}"; done
 export HOME=$home
-exec python3 -I "$(dirname "$(realpath -- "$0")")/start.py" "${lan:-0}" "PATH HOME LANG LC_ALL TZ TERM ${pass[*]}" "${args[@]}" -- "$program" "$@"
+exec python3 -I "$here/start.py" "$shell" "${lan:-0}" "PATH HOME LANG LC_ALL TZ TERM ${pass[*]}" "${args[@]}" -- "$program" "$@"
