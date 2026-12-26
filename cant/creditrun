@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# creditrun: headless worker through the Claude Agent SDK, billed to the API key. See README.md.
+set -eu
+HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+ENVDIR=${CREDITRUN_ENV:-$HOME/.local/share/creditrun}
+PY=$ENVDIR/venv/bin/python
+if [ ! -x "$PY" ] || ! "$PY" -c 'import claude_agent_sdk' 2>/dev/null; then
+  echo "creditrun: setting up $ENVDIR (uv, once)" >&2
+  mkdir -p "$ENVDIR"
+  [ -x "$PY" ] || uv venv -q "$ENVDIR/venv"
+  uv pip install -q --python "$PY" claude-agent-sdk
+fi
+exec "$PY" -I "$HERE/creditrun.py" "$@"
