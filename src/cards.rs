@@ -645,7 +645,11 @@ mod tests {
             resolve_launcher("claude-fla", &dirs, Some("")),
             Some(exe.clone())
         );
-        assert_eq!(resolve_launcher("claude-fla", &BTreeMap::new(), None), None);
+        // a name no machine has: this one looks at the real PATH
+        assert_eq!(
+            resolve_launcher("no-such-launcher", &BTreeMap::new(), None),
+            None
+        );
         let path_dir = dir.path().join("bin");
         write_exe(&path_dir.join("claude-fla"));
         assert_eq!(
