@@ -2,6 +2,7 @@
 # clcd: run Claude Code against another model endpoint. One program, called by three names:
 #
 #   claude-go    [--name WORKER] [--model ID] -- <claude args...>                  opencode Go
+#   claude-go    usage                                                             what is left of the plan; no model call
 #   claude-free  [--provider P] [--name WORKER] [--model ID] -- <claude args...>   a provider's free tier
 #   claude-fla   [--name WORKER] [--model ID] -- <claude args...>                  a FreeLLMAPI pool
 #   claude-fla   models                                                            the pool's model ids
@@ -41,9 +42,10 @@ free_provider() {
     *) die "unknown provider $1 (known: modelscope longcat)" ;;
   esac
 }
-prov=''; list=0
+prov=''; list=0; usage=0
 case $me in
-  claude-go) name=${CLAUDE_GO_NAME:-default}; model=${CLAUDE_GO_MODEL:-deepseek-v4.1-flash}; home=${CLAUDE_GO_HOME:-$HOME/.local/state/claude-go} ;;
+  claude-go) name=${CLAUDE_GO_NAME:-default}; model=${CLAUDE_GO_MODEL:-deepseek-v4.1-flash}; home=${CLAUDE_GO_HOME:-$HOME/.local/state/claude-go}
+    if [ "${1:-}" = usage ]; then usage=1; shift; fi ;;
   claude-free) prov=${CLAUDE_FREE_PROVIDER:-longcat}; name=${CLAUDE_FREE_NAME:-default}; model=''; home=${CLAUDE_FREE_HOME:-$HOME/.local/state/claude-free} ;;
   claude-fla) name=${CLAUDE_FLA_NAME:-default}; model=auto; home=${CLAUDE_FLA_HOME:-$HOME/.local/state/claude-fla}
     if [ "${1:-}" = models ]; then list=1; shift; fi ;;
@@ -83,6 +85,17 @@ case $me in
     cfg=$home/$name ;;
 esac
 [ -n "$key" ] && [ -n "$url" ] || die "empty key or address"
+if [ "$usage" = 1 ]; then
+  # One line per window, with tabs: plan, window, percent LEFT, reset. The reply gives the percent used.
+  bearer "$key" | curl -K - -fsS -m 20 "${CLAUDE_GO_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}" | python3 -I -c '
+import json, sys
+names = {"rolling": "5 hour", "weekly": "weekly", "monthly": "monthly"}
+for key, window in json.load(sys.stdin)["usage"].items():
+    left = max(0.0, 100.0 - float(window["percent"])) if window["status"] == "ok" else 0.0
+    print("OpenCode Go", names.get(key, key), f"{left:g}%", window.get("resetsAt") or "", sep="\t")' 2>/dev/null \
+    || die "no usable reply about the plan" 1
+  exit 0
+fi
 if [ "$list" = 1 ]; then
   bearer "$key" | curl -K - -fs -m 20 "$url/v1/models" | python3 -I -c 'import json,sys; [print(m.get("id")) for m in json.load(sys.stdin).get("data",[])]'
   exit 0

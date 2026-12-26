@@ -12,6 +12,7 @@ providers as data, called by three names (symlinks):
     claude-go [--name WORKER] [--model ID] -- -p "task"
     claude-free [--provider P] [--name WORKER] [--model ID] -- -p "task"
     claude-fla models
+    claude-go usage                 # what is left of the plan: window, percent, reset; no model call
 
 Each worker name has its own Claude config directory. Needs `claude` on PATH;
 all three need `jq`, `claude-fla` also `curl` and `python3`.

@@ -24,8 +24,8 @@ environment = [
   "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
 ]
 login = "The user sets CLAUDE_GO_KEY, or CLAUDE_GO_KEY_COMMAND, a command that prints the OpenCode Go key (environment or the clcd settings file); the launcher passes it via ANTHROPIC_AUTH_TOKEN."
-quota_reading = "none"
-notes = "Launcher must be on PATH or CAI_PATH. Points claude at https://opencode.ai/inference/go/anthropic with no LiteLLM hop. Uses isolated CLAUDE_CONFIG_DIR under $CLAUDE_GO_HOME/<name> (default $HOME/.local/state/claude-go/default), writes attribution-disabling settings via jq on every start, unsets ANTHROPIC_API_KEY, and execs `claude \"$@\"`. Requires jq and claude on PATH. Has no `models` subcommand in the script. Headless run was not executed against a model; exact headless invocation, JSON field names, and underlying claude exit codes are unverified."
+quota_reading = "claude-go usage: one line per window (plan, window, percent left, reset, separated by tabs)"
+notes = "Launcher must be on PATH or CAI_PATH. Points claude at https://opencode.ai/inference/go/anthropic with no LiteLLM hop. Uses isolated CLAUDE_CONFIG_DIR under $CLAUDE_GO_HOME/<name> (default $HOME/.local/state/claude-go/default), writes attribution-disabling settings via jq on every start, unsets ANTHROPIC_API_KEY, and execs `claude \"$@\"`. Requires jq and claude on PATH. `claude-go usage` reads the plan's windows without a model call; there is no `models` subcommand. Headless run was not executed against a model; exact headless invocation, JSON field names, and underlying claude exit codes are unverified."
 
 env_extra = ["CLAUDE_GO_NAME", "CLCD_SETTINGS", "CLAUDE_GO_KEY_COMMAND"]
 env_unset = ["ANTHROPIC_API_KEY"]
