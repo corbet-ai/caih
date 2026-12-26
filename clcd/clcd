@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# clcd: run Claude Code against another model endpoint. One program, called by three names:
+#
+#   claude-go    [--name WORKER] [--model ID] -- <claude args...>                  opencode Go
+#   claude-free  [--provider P] [--name WORKER] [--model ID] -- <claude args...>   a provider's free tier
+#   claude-fla   [--name WORKER] [--model ID] -- <claude args...>                  a FreeLLMAPI pool
+#   claude-fla   models                                                            the pool's model ids
+#
+# Keys and the pool's address come from the user: a variable, or the output of the command in <variable>_COMMAND.
+# Both may be set in the settings file (CLCD_SETTINGS, default ~/.config/caih/clcd.sh), a shell file read at start.
+# No key is printed or written to disk. Every provider sees every prompt: give a free tier no secrets or personal data.
+set -eu
+me=${0##*/}
+conf=${CLCD_SETTINGS:-${XDG_CONFIG_HOME:-$HOME/.config}/caih/clcd.sh}
+# shellcheck source=/dev/null
+if [ -f "$conf" ]; then . "$conf"; fi
+
+die() { echo "$me: $1" >&2; exit "${2:-2}"; }
+# value VAR: the value of VAR, else the output of the command in VAR_COMMAND.
+value() {
+  local direct=$1 command=$1_COMMAND
+  if [ -n "${!direct:-}" ]; then printf '%s' "${!direct}"
+  elif [ -n "${!command:-}" ]; then bash -c "${!command}"
+  else return 1; fi
+}
+need() { value "$1" || die "neither $1 nor ${1}_COMMAND gives a value"; }
+
+# The three names. A provider of claude-free is one row in free_provider.
+free_provider() {
+  case $1 in
+    modelscope) url=https://api-inference.modelscope.ai; urlvar=''; keyvar=CLAUDE_FREE_MODELSCOPE_KEY; defmodel=deepseek-ai/DeepSeek-V4.1-Flash-1017 ;;
+    longcat) url=''; urlvar=CLAUDE_FREE_LONGCAT_URL; keyvar=CLAUDE_FREE_LONGCAT_KEY; defmodel=LongCat-2.5 ;;
+    *) die "unknown provider $1 (known: modelscope longcat)" ;;
+  esac
+}
+prov=''; list=0
+case $me in
+  claude-go) name=${CLAUDE_GO_NAME:-default}; model=${CLAUDE_GO_MODEL:-deepseek-v4.1-flash}; home=${CLAUDE_GO_HOME:-$HOME/.local/state/claude-go} ;;
+  claude-free) prov=${CLAUDE_FREE_PROVIDER:-longcat}; name=${CLAUDE_FREE_NAME:-default}; model=''; home=${CLAUDE_FREE_HOME:-$HOME/.local/state/claude-free} ;;
+  claude-fla) name=${CLAUDE_FLA_NAME:-default}; model=auto; home=${CLAUDE_FLA_HOME:-$HOME/.local/state/claude-fla}
+    if [ "${1:-}" = models ]; then list=1; shift; fi ;;
+  *) die "call this program as claude-go, claude-free or claude-fla" ;;
+esac
+while [ $# -gt 0 ]; do
+  case $1 in
+    --provider) [ "$me" = claude-free ] || break; prov=$2; shift 2 ;;
+    --name) name=$2; shift 2 ;;
+    --model) model=$2; shift 2 ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+
+case $me in
+  claude-go)
+    url=https://opencode.ai/inference/go/anthropic
+    key=$(need CLAUDE_GO_KEY) || exit 2
+    cfg=$home/$name ;;
+  claude-free)
+    free_provider "$prov"
+    model=${model:-$defmodel}
+    key=$(need "$keyvar") || exit 2
+    if [ -n "$urlvar" ]; then url=$(need "$urlvar") || exit 2; fi
+    cfg=$home/$prov.$name ;;
+  claude-fla)
+    url=$(need FLA_BASE_URL) || exit 2
+    curl -fs -m 5 "$url/api/ping" >/dev/null || die "$url not reachable" 1
+    email=$(need CLAUDE_FLA_EMAIL) || exit 2
+    password=$(need CLAUDE_FLA_PASSWORD) || exit 2
+    token=$(FLA_E=$email FLA_P=$password python3 -I -c 'import json,os; print(json.dumps({"email":os.environ["FLA_E"],"password":os.environ["FLA_P"]}))' \
+      | curl -fs -m 15 -H 'content-type: application/json' --data @- "$url/api/auth/login" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d.get("token") or d.get("access_token") or "")')
+    [ -n "$token" ] || die "login failed"
+    key=$(curl -fs -m 15 -H "authorization: Bearer $token" "$url/api/settings/api-key" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d.get("apiKey") or d.get("api_key") or d.get("key") or "")')
+    unset token email password
+    cfg=$home/$name ;;
+esac
+[ -n "$key" ] && [ -n "$url" ] || die "empty key or address"
+if [ "$list" = 1 ]; then
+  curl -fs -m 20 -H "authorization: Bearer $key" "$url/v1/models" | python3 -I -c 'import json,sys; [print(m.get("id")) for m in json.load(sys.stdin).get("data",[])]'
+  exit 0
+fi
+
+mkdir -p "$cfg"
+if [ "$me" = claude-go ]; then
+  # No AI attribution in commits: the worker's own config directory does not inherit ~/.claude/settings.json,
+  # so the setting is written here on every start.
+  st=$cfg/settings.json
+  [ -s "$st" ] || echo '{}' > "$st"
+  jq '.attribution = {commit: "", pr: "", sessionUrl: false} | .includeCoAuthoredBy = false' "$st" > "$st.new" && mv "$st.new" "$st"
+fi
+if [ "$me" = claude-fla ]; then export NODE_EXTRA_CA_CERTS=${NODE_EXTRA_CA_CERTS:-/etc/ssl/certs/ca-certificates.crt}; fi
+
+export CLAUDE_CONFIG_DIR=$cfg
+export ANTHROPIC_BASE_URL=$url
+export ANTHROPIC_AUTH_TOKEN=$key
+unset ANTHROPIC_API_KEY key
+# The variables the keys came from do not reach the worker.
+for v in CLAUDE_GO_KEY CLAUDE_FREE_MODELSCOPE_KEY CLAUDE_FREE_LONGCAT_KEY CLAUDE_FLA_EMAIL CLAUDE_FLA_PASSWORD; do
+  unset "$v" "${v}_COMMAND"
+done
+export ANTHROPIC_MODEL=$model ANTHROPIC_DEFAULT_OPUS_MODEL=$model ANTHROPIC_DEFAULT_SONNET_MODEL=$model ANTHROPIC_DEFAULT_HAIKU_MODEL=$model
+export ANTHROPIC_SMALL_FAST_MODEL=$model CLAUDE_CODE_SUBAGENT_MODEL=$model
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+# An outside model asks a knowledge base (ckg) as one: never with the profile of the session that starts it.
+export CKG_PROFILE=free-provider
+exec claude --settings '{"env":{"CKG_PROFILE":"free-provider"}}' "$@"

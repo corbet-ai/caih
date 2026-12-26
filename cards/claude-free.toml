@@ -6,6 +6,10 @@ model_flag = "--model <ID> (launcher flag before --; defaults to the provider mo
 list_models = "none"
 permissions_flag = "passed after -- to claude: --permission-mode <mode> (acceptEdits|auto|bypassPermissions|manual|dontAsk|plan) or --dangerously-skip-permissions"
 environment = [
+  "CLCD_SETTINGS",
+  "CLAUDE_FREE_MODELSCOPE_KEY_COMMAND",
+  "CLAUDE_FREE_LONGCAT_KEY_COMMAND",
+  "CLAUDE_FREE_LONGCAT_URL_COMMAND",
   "CLAUDE_FREE_NAME",
   "CLAUDE_FREE_HOME",
   "HOME",
@@ -20,11 +24,11 @@ environment = [
   "CLAUDE_CODE_SUBAGENT_MODEL",
   "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
 ]
-login = "Owner maintains provider API keys in sops-encrypted secrets files; at each start, the launcher decrypts the chosen provider key into process memory only."
+login = "The user sets the provider key, or a command that prints it (CLAUDE_FREE_MODELSCOPE_KEY, CLAUDE_FREE_LONGCAT_KEY and _URL, each with a _COMMAND form; environment or the clcd settings file); it stays in process memory only."
 quota_reading = "none"
 notes = "Launcher must be on PATH or configured in local launchers.toml. Routes direct free-tier providers (--provider longcat, --provider modelscope) through Claude Code with isolated CLAUDE_CONFIG_DIR and unsets ANTHROPIC_API_KEY. Free providers may retain prompts; public zone only."
 
-env_extra = ["CLAUDE_FREE_NAME"]
+env_extra = ["CLAUDE_FREE_NAME", "CLCD_SETTINGS", "CLAUDE_FREE_MODELSCOPE_KEY_COMMAND", "CLAUDE_FREE_LONGCAT_KEY_COMMAND", "CLAUDE_FREE_LONGCAT_URL_COMMAND"]
 env_unset = ["ANTHROPIC_API_KEY"]
 
 [[launches]]
@@ -58,7 +62,7 @@ duration = "unverified"
 error_kind = "unverified"
 
 [exit_codes]
-launcher_auth_or_key_failed = "2 (secret decrypt failed or provider API key empty)"
+launcher_auth_or_key_failed = "2 (no provider key or address from the variable or its command)"
 headless_run = "unverified (delegated to exec claude)"
 
 [origin]
