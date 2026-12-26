@@ -1,59 +1,63 @@
 #!/usr/bin/env bash
 # cage DIR HARNESS [ARGUMENT...]: run one harness so that it can write DIR and nothing else that lasts.
 #
-# Inside, the system is read-only, the home directory, /tmp and /run are empty, and no variable of the caller is left
-# but the few named below. What a harness needs beyond that stands in a file of its own, CAGE_DIR/<harness>.sh
-# (default ~/.config/caih/cage/), a shell file that runs OUTSIDE the cage and may set:
+# Inside, the system is read-only, the home directory, /tmp and /run are empty, no variable of the caller is left but
+# the few named below, and the network leads to the internet only: not to this machine, not to private networks.
+# HARNESS is a name. What it needs beyond that stands in a file of its own, CAGE_DIR/<harness>.sh (default
+# ~/.config/caih/cage/), a shell file that runs OUTSIDE the cage and may set:
 #
+#   program=PATH       the program to start (default: HARNESS as found on PATH)
 #   see=(PATH...)      shown read-only
 #   write=(PATH...)    shown writable: what the harness must keep, such as its login. Name a file, not a tree.
 #   pass=(NAME...)     variables that are handed in, such as the one key this harness needs
+#   lan=1              private networks are reachable too; this machine is not
 #
-# A harness without such a file is refused. Every path has to exist. The network is NOT caged: the harness needs it,
-# so whatever this machine can reach without a password, the model can reach as well.
+# A harness without such a file is refused. HARNESS may be given as a path, but only as that of the same program.
 set -euo pipefail
 die() { echo "cage: $1" >&2; exit "${2:-125}"; }
 [ $# -ge 2 ] || die "usage: cage DIR HARNESS [ARGUMENT...]"
 dir=$1; harness=$2; shift 2
+for need in bwrap pasta python3 ip nsenter; do type -P "$need" >/dev/null || die "$need is missing" 127; done
 case $dir in /*) ;; *) die "DIR must be an absolute path: $dir" ;; esac
 [ -d "$dir" ] && [ "$(realpath -- "$dir")" = "$dir" ] || die "DIR is not a directory, or a link leads to it: $dir"
+# apart WHAT PATH: DIR neither holds PATH nor lies in it.
+apart() {
+  local other; other=$(realpath -m -- "$2")
+  case $dir/ in "${other%/}"/*) die "DIR lies in $1: $other" ;; esac
+  case ${other%/}/ in "${dir%/}"/*) die "DIR holds $1: $other" ;; esac
+}
+for d in /usr /etc /opt /nix /bin /sbin /lib /lib64 /proc /sys /dev /run /boot; do apart "the system" "$d"; done
 home=$(realpath -- "$HOME")
-case $home/ in "$dir"/*) die "DIR holds the home directory: $dir" ;; esac
-case $dir in / | /usr | /usr/* | /etc | /etc/* | /nix | /nix/* | /proc | /proc/* | /dev | /dev/* | /run | /run/*) die "DIR is part of the system: $dir" ;; esac
+case $home/ in "${dir%/}"/*) die "DIR holds the home directory: $dir" ;; esac
+case $dir in /tmp | /var | /var/tmp) die "DIR is shared by everyone: $dir" ;; esac
 
 name=${harness##*/}
 [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "not a harness name: $name"
-program=$(type -P -- "$harness") || die "no such harness: $harness" 127
-case $program in /*) ;; *) die "no such harness: $harness" 127 ;; esac
-file=${CAGE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/caih/cage}/$name.sh
-[ -f "$file" ] || die "no settings for $name ($file)"
-command -v bwrap >/dev/null || die "bwrap is missing" 127
-
-see=(); write=(); pass=()
+settings=${CAGE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/caih/cage}
+apart "the settings of the cage" "$settings"
+[ -f "$settings/$name.sh" ] || die "no settings for $name ($settings/$name.sh)"
+program=''; see=(); write=(); pass=(); lan=''
 # shellcheck source=/dev/null
-. "$file"
+. "$settings/$name.sh"
+[ -n "$program" ] || program=$(type -P -- "$name") || die "no such harness: $name" 127
+[ -f "$program" ] && [ -x "$program" ] || die "not a program: $program" 127
+case $harness in
+  */*) [ "$(realpath -- "$harness" 2>/dev/null)" = "$(realpath -- "$program")" ] || die "$harness is not the program of $name" ;;
+esac
+program=$(realpath -- "$(dirname -- "$program")")/$(basename -- "$program")
+apart "the program" "$program"; apart "the program" "$(realpath -- "$program")"
 
-args=(--unshare-user --unshare-ipc --unshare-uts --unshare-pid --die-with-parent --new-session)
+args=(--unshare-user --unshare-ipc --unshare-uts --unshare-pid --unshare-net --die-with-parent --new-session)
 for d in /usr /etc /opt /nix /bin /sbin /lib /lib64; do
   if [ -L "$d" ]; then args+=(--symlink "$(readlink -- "$d")" "$d"); elif [ -d "$d" ]; then args+=(--ro-bind "$d" "$d"); fi
 done
 # Some containers forbid a fresh /proc. Then the one of the machine is shown: names and arguments of its processes can
-# be read, but the harness still has process numbers of its own and can stop none of them.
-if bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true 2>/dev/null; then args+=(--proc /proc); else args+=(--ro-bind /proc /proc); fi
+# be read, but nothing else of them, and the harness still has process numbers of its own and can stop none of them.
+if bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc "$(type -P true)" 2>/dev/null; then args+=(--proc /proc); else args+=(--ro-bind /proc /proc); fi
 args+=(--dev /dev --tmpfs /tmp --tmpfs /run --dir "$home")
-# The name service file is often a link into /run.
-if [ -e /etc/resolv.conf ]; then
-  dns=$(realpath -- /etc/resolv.conf)
-  case $dns in /etc/*) ;; *) args+=(--ro-bind "$dns" "$dns") ;; esac
-fi
-for p in "${see[@]}"; do [ -e "$p" ] || die "see: no such path: $p"; args+=(--ro-bind "$p" "$p"); done
-for p in "${write[@]}"; do [ -e "$p" ] || die "write: no such path: $p"; args+=(--bind "$p" "$p"); done
+for p in "${see[@]}"; do [ -e "$p" ] || die "see: no such path: $p"; apart "a path of see" "$p"; args+=(--ro-bind "$p" "$p"); done
+for p in "${write[@]}"; do [ -e "$p" ] || die "write: no such path: $p"; apart "a path of write" "$p"; args+=(--bind "$p" "$p"); done
 args+=(--bind "$dir" "$dir" --chdir "$dir")
-
-# Every other variable goes. They leave through `unset`, so that no value stands in an argument list.
-for v in "${pass[@]}"; do [ -n "${!v:-}" ] || die "pass: $v has no value"; done
+for v in "${pass[@]}"; do [ -n "${!v:-}" ] || die "pass: $v has no value"; export "${v?}"; done
 export HOME=$home
-keep=" PATH HOME LANG LC_ALL TZ TERM ${pass[*]} "
-while IFS= read -r v; do case $keep in *" $v "*) ;; *) unset "$v" 2>/dev/null || die "cannot remove the variable $v" ;; esac; done < <(compgen -e)
-for v in "${pass[@]}"; do export "${v?}"; done
-exec bwrap "${args[@]}" -- "$program" "$@"
+exec python3 -I "$(dirname "$(realpath -- "$0")")/start.py" "${lan:-0}" "PATH HOME LANG LC_ALL TZ TERM ${pass[*]}" "${args[@]}" -- "$program" "$@"

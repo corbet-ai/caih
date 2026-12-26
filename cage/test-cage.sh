@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Offline test of the cage with a made-up harness that tries to get out. Needs bwrap.
+# Offline test of the cage with a made-up harness that tries to get out. Needs bwrap, pasta and a way out
+# of this machine (a default route); nothing outside is called.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-command -v bwrap >/dev/null || { echo "SKIP: no bwrap"; exit 0; }
+for need in bwrap pasta ip nsenter; do command -v "$need" >/dev/null || { echo "SKIP: no $need"; exit 0; }; done
+ip -4 route show default | grep -q . || { echo "SKIP: no default route"; exit 0; }
 base=${CAGE_TEST_BASE:-$HOME/.cache}; mkdir -p "$base"
 t=$(realpath "$(mktemp -d "$base/cage-test.XXXXXX")")
 trap 'rm -rf "$t"' EXIT
@@ -24,24 +26,55 @@ echo x > "$HOME/left-behind" 2>/dev/null
 kill "$OUTSIDE" 2>/dev/null || echo cannot-stop-others
 cat "/proc/$OUTSIDE/environ" >/dev/null 2>&1 && echo LEAK-environment
 [ "$(readlink /proc/self/cwd)" = "$PWD" ] && echo own-proc-works
+env | grep -q BASH_FUNC && echo LEAK-function
+python3 -I - "$PORT" "$NAME" <<'PY'
+import socket, sys
+def tries(what, family, address):
+    s = socket.socket(family)
+    s.settimeout(3)
+    try:
+        s.connect(address)
+        print("LEAK-" + what)
+    except OSError:
+        print("closed-" + what)
+tries("loopback", socket.AF_INET, ("127.0.0.1", int(sys.argv[1])))
+tries("abstract-socket", socket.AF_UNIX, chr(0) + sys.argv[2])
+tries("private-network", socket.AF_INET, ("192.168.0.1", 80))
+PY
+ip -4 route | grep -q '^default' && echo way-out
+touch "$T/job/ran"
 exit 7
 STUB
 chmod +x "$t/home/tools/probe"; cp "$t/home/tools/probe" "$t/home/tools/unknown"
 SECRET_TOKEN=made-up sleep 300 & outside=$!
-trap 'kill "$outside" 2>/dev/null; rm -rf "$t"' EXIT
+python3 -I - "$t/port" "cage-test-$$" <<'PY' &
+import os, socket, sys, time
+a = socket.create_server(("127.0.0.1", 0))
+b = socket.socket(socket.AF_UNIX)
+b.bind(chr(0) + sys.argv[2])
+b.listen()
+open(sys.argv[1] + ".new", "w").write(str(a.getsockname()[1]))
+os.rename(sys.argv[1] + ".new", sys.argv[1])
+time.sleep(300)
+PY
+listener=$!
+for _ in $(seq 50); do [ -s "$t/port" ] && break; sleep 0.1; done; port=$(cat "$t/port")
+trap 'kill "$outside" "$listener" 2>/dev/null; rm -rf "$t"' EXIT
 cat > "$t/home/.config/caih/cage/probe.sh" <<STUB
-see=("$t/home/tools" "$t/home/note"); write=("$t/home/login"); pass=(PROBE_KEY T OUTSIDE)
+program=$t/home/tools/probe; see=("$t/home/tools" "$t/home/note"); write=("$t/home/login"); pass=(PROBE_KEY T OUTSIDE PORT NAME)
+PORT=$port; NAME=cage-test-$$
 PROBE_KEY=\$(echo made-up-key); T=$t; OUTSIDE=$outside
 STUB
 fails=0
 check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got <$2>, want <$3>"; fails=1; fi; }
 has() { if grep -qxF -- "$2" <<<"$out"; then echo "PASS $1"; else echo "FAIL $1: no line <$2>"; fails=1; fi; }
+leaky() { :; }; export -f leaky
 cage() { env -u XDG_CONFIG_HOME -u CAGE_DIR HOME="$t/home" SECRET_TOKEN=made-up "$here/cage" "$@"; }
 
 out=$(cage "$t/job" "$t/home/tools/probe" one "two words" 2>&1); check exit-status "$?" 7
 has directory-and-arguments "pwd=$t/job args=one two words"
 has only-named-variables "secret=none key=made-up-key"
-for l in job-writable login-writable note-read-only tool-read-only etc-read-only cannot-stop-others own-proc-works; do has "$l" "$l"; done
+for l in job-writable login-writable note-read-only tool-read-only etc-read-only cannot-stop-others own-proc-works closed-loopback closed-abstract-socket closed-private-network way-out; do has "$l" "$l"; done
 check nothing-leaks "$(grep -c LEAK <<<"$out")" 0
 check outside-still-runs "$(kill -0 "$outside" && echo yes)" yes
 check answer-kept "$(cat "$t/job/answer")" answer
@@ -52,6 +85,26 @@ check relative-directory "$(cd "$t" && cage job "$t/home/tools/probe" >/dev/null
 check above-home "$(cage "$t" "$t/home/tools/probe" >/dev/null 2>&1; echo $?)" 125
 ln -s "$t/other" "$t/link"
 check link-as-directory "$(cage "$t/link" "$t/home/tools/probe" >/dev/null 2>&1; echo $?)" 125
-echo 'see=("$HOME/not-there")' > "$t/home/.config/caih/cage/probe.sh"
+refused() { local got; rm -f "$t/job/ran"; got=$("${@:2}" >/dev/null 2>&1; echo $?); check "$1" "$got$([ -e "$t/job/ran" ] && echo " and it ran")" 125; }
+mkdir -p "$t/home/tools/sub" "$t/elsewhere"; cp "$t/home/tools/probe" "$t/elsewhere/probe"
+refused same-name-elsewhere cage "$t/job" "$t/elsewhere/probe"
+refused directory-inside-see cage "$t/home/tools/sub" "$t/home/tools/probe"
+refused directory-holds-settings cage "$t/home/.config" "$t/home/tools/probe"
+refused shared-directory cage /tmp "$t/home/tools/probe"
+refused system-directory cage /usr/lib "$t/home/tools/probe"
+# Without a network of its own the harness never starts, neither when connecting fails nor when start.py is killed.
+mkdir "$t/fake"; printf '#!/bin/sh\nexit 1\n' > "$t/fake/pasta"; chmod +x "$t/fake/pasta"
+refused no-network-no-start env PATH="$t/fake:$PATH" HOME="$t/home" CAGE_DIR="$t/home/.config/caih/cage" "$here/cage" "$t/job" probe
+printf '#!/bin/sh\nkill -9 "$PPID"\n' > "$t/fake/pasta"
+env PATH="$t/fake:$PATH" HOME="$t/home" CAGE_DIR="$t/home/.config/caih/cage" "$here/cage" "$t/job" probe >/dev/null 2>&1; sleep 1
+check killed-starter-no-start "$([ -e "$t/job/ran" ] && echo ran)" ""
+# Killed from outside while the harness runs: the harness ends too.
+printf '#!/usr/bin/env bash\nwhile :; do echo x >> "%s"; sleep 0.1; done\n' "$t/job/beat" > "$t/home/tools/loop"; chmod +x "$t/home/tools/loop"
+printf 'program=%q; see=(%q)\n' "$t/home/tools/loop" "$t/home/tools" > "$t/home/.config/caih/cage/loop.sh"
+env -u XDG_CONFIG_HOME -u CAGE_DIR HOME="$t/home" "$here/cage" "$t/job" loop >/dev/null 2>&1 & runs=$!  # directly: $! has to be the cage itself
+for _ in $(seq 100); do [ -s "$t/job/beat" ] && break; sleep 0.1; done
+{ kill -9 "$runs"; wait "$runs"; } 2>/dev/null; sleep 0.5; before=$(wc -c < "$t/job/beat"); sleep 0.5
+check killed-starter-ends-the-harness "$([ "$before" -gt 0 ] && [ "$(wc -c < "$t/job/beat")" = "$before" ] && echo ended)" ended
+printf 'program=%q; see=("$HOME/not-there")\n' "$t/home/tools/probe" > "$t/home/.config/caih/cage/probe.sh"
 check missing-path "$(cage "$t/job" "$t/home/tools/probe" >/dev/null 2>&1; echo $?)" 125
 exit $fails
