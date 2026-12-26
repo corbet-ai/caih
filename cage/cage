@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# cage DIR HARNESS [ARGUMENT...]: run one harness so that it can write DIR and nothing else that lasts.
+#
+# Inside, the system is read-only, the home directory, /tmp and /run are empty, and no variable of the caller is left
+# but the few named below. What a harness needs beyond that stands in a file of its own, CAGE_DIR/<harness>.sh
+# (default ~/.config/caih/cage/), a shell file that runs OUTSIDE the cage and may set:
+#
+#   see=(PATH...)      shown read-only
+#   write=(PATH...)    shown writable: what the harness must keep, such as its login. Name a file, not a tree.
+#   pass=(NAME...)     variables that are handed in, such as the one key this harness needs
+#
+# A harness without such a file is refused. Every path has to exist. The network is NOT caged: the harness needs it,
+# so whatever this machine can reach without a password, the model can reach as well.
+set -euo pipefail
+die() { echo "cage: $1" >&2; exit "${2:-125}"; }
+[ $# -ge 2 ] || die "usage: cage DIR HARNESS [ARGUMENT...]"
+dir=$1; harness=$2; shift 2
+case $dir in /*) ;; *) die "DIR must be an absolute path: $dir" ;; esac
+[ -d "$dir" ] && [ "$(realpath -- "$dir")" = "$dir" ] || die "DIR is not a directory, or a link leads to it: $dir"
+home=$(realpath -- "$HOME")
+case $home/ in "$dir"/*) die "DIR holds the home directory: $dir" ;; esac
+case $dir in / | /usr | /usr/* | /etc | /etc/* | /nix | /nix/* | /proc | /proc/* | /dev | /dev/* | /run | /run/*) die "DIR is part of the system: $dir" ;; esac
+
+name=${harness##*/}
+[[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "not a harness name: $name"
+program=$(type -P -- "$harness") || die "no such harness: $harness" 127
+case $program in /*) ;; *) die "no such harness: $harness" 127 ;; esac
+file=${CAGE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/caih/cage}/$name.sh
+[ -f "$file" ] || die "no settings for $name ($file)"
+command -v bwrap >/dev/null || die "bwrap is missing" 127
+
+see=(); write=(); pass=()
+# shellcheck source=/dev/null
+. "$file"
+
+args=(--unshare-user --unshare-ipc --unshare-uts --unshare-pid --die-with-parent --new-session)
+for d in /usr /etc /opt /nix /bin /sbin /lib /lib64; do
+  if [ -L "$d" ]; then args+=(--symlink "$(readlink -- "$d")" "$d"); elif [ -d "$d" ]; then args+=(--ro-bind "$d" "$d"); fi
+done
+# Some containers forbid a fresh /proc. Then the one of the machine is shown: names and arguments of its processes can
+# be read, but the harness still has process numbers of its own and can stop none of them.
+if bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true 2>/dev/null; then args+=(--proc /proc); else args+=(--ro-bind /proc /proc); fi
+args+=(--dev /dev --tmpfs /tmp --tmpfs /run --dir "$home")
+# The name service file is often a link into /run.
+if [ -e /etc/resolv.conf ]; then
+  dns=$(realpath -- /etc/resolv.conf)
+  case $dns in /etc/*) ;; *) args+=(--ro-bind "$dns" "$dns") ;; esac
+fi
+for p in "${see[@]}"; do [ -e "$p" ] || die "see: no such path: $p"; args+=(--ro-bind "$p" "$p"); done
+for p in "${write[@]}"; do [ -e "$p" ] || die "write: no such path: $p"; args+=(--bind "$p" "$p"); done
+args+=(--bind "$dir" "$dir" --chdir "$dir")
+
+# Every other variable goes. They leave through `unset`, so that no value stands in an argument list.
+for v in "${pass[@]}"; do [ -n "${!v:-}" ] || die "pass: $v has no value"; done
+export HOME=$home
+keep=" PATH HOME LANG LC_ALL TZ TERM ${pass[*]} "
+while IFS= read -r v; do case $keep in *" $v "*) ;; *) unset "$v" 2>/dev/null || die "cannot remove the variable $v" ;; esac; done < <(compgen -e)
+for v in "${pass[@]}"; do export "${v?}"; done
+exec bwrap "${args[@]}" -- "$program" "$@"

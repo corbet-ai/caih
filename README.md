@@ -19,6 +19,7 @@ The programs the cards start, and their neighbours, live in folders of their own
 | [`cocd/`](cocd/README.md) | opencode: `opencode-run` |
 | [`cant/`](cant/README.md) | Anthropic API with a spending cap: `creditrun` |
 | [`sessions/`](sessions/README.md) | `chat-export` |
+| [`cage/`](cage/README.md) | `cage`: run one harness so that it writes one directory only |
 | [`ccdx/`](ccdx/README.md), [`cgmn/`](cgmn/README.md), [`cgrk/`](cgrk/README.md) | Codex, Gemini, Grok: empty today |
 
 They are not part of the `caih` crate or its release.
