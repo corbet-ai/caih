@@ -13,10 +13,13 @@
 # No key is printed or written to disk. Every provider sees every prompt: give a free tier no secrets or personal data.
 set -eu
 me=${0##*/}
-if [ "$me" = clcd ]; then exec "$(dirname "$(readlink -f "$0")")/remote.sh" "$@"; fi
 conf=${CLCD_SETTINGS:-${XDG_CONFIG_HOME:-$HOME/.config}/caih/clcd.sh}
 # shellcheck source=/dev/null
 if [ -f "$conf" ]; then . "$conf"; fi
+if [ "$me" = clcd ]; then
+  export CLCD_CLAUDE=${CLCD_CLAUDE:-claude} CLCD_SSH=${CLCD_SSH:-ssh}
+  exec "$(dirname "$(readlink -f "$0")")/remote.sh" "$@"
+fi
 
 die() { echo "$me: $1" >&2; exit "${2:-2}"; }
 # value VAR: the value of VAR, else the output of the command in VAR_COMMAND.

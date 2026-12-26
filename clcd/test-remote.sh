@@ -27,7 +27,7 @@ chmod +x "$t/bin/ssh" "$t/bin/claude"
 { echo "#!/usr/bin/env bash"; echo "echo second-login >&2; exec claude \"\$@\""; } > "$t/bin/claude+two"; chmod +x "$t/bin/claude+two"
 fails=0
 check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got <$2>, want <$3>"; fails=1; fi; }
-run() { env PATH="$t/bin:$PATH" HOME="$t/home" CLCD_SSH="$t/bin/ssh" FAKE_INFO="$info" TZ=UTC "$here/clcd" "$@"; }
+run() { env -u XDG_CONFIG_HOME -u CLCD_SETTINGS -u CLCD_CLAUDE PATH="$t/bin:$PATH" HOME="$t/home" CLCD_SSH="$t/bin/ssh" FAKE_INFO="$info" TZ=UTC "$here/clcd" "$@"; }
 windows() { info='{"status":"allowed","rateLimitType":"seven_day","resetsAt":1800000000,"unifiedWindows":{"five_hour":{"utilization":'$1',"resetsAt":1700000000,"status":"allowed"},"seven_day":{"utilization":0.16,"resetsAt":1800000000,"status":"allowed"}}}'; }
 printf -- '- do the "thing" $(not expanded) `nor this`\nsecond line\n' > "$t/brief"
 
@@ -37,6 +37,8 @@ info='{"status":"allowed","rateLimitType":"five_hour","resetsAt":1700000000,"uti
 check older-report "$(run meter host)" "window=five_hour utilization=0.3 resets_at=1700000000 (2023-11-14 22:13 UTC)"
 info='{"status":"rejected","rateLimitType":"five_hour","resetsAt":1700000000}'
 check rejected-is-full "$(run meter host)" "window=five_hour utilization=1.0 resets_at=1700000000 (2023-11-14 22:13 UTC)"
+info='{"status":"rejected","rateLimitType":"five_hour","resetsAt":1700000000,"unifiedWindows":{"five_hour":{"utilization":0.4,"resetsAt":1700000000,"status":"allowed"}}}'
+check rejected-beats-a-window "$(run meter host)" "window=five_hour utilization=1.0 resets_at=1700000000 (2023-11-14 22:13 UTC)"
 info=''; run meter host >/dev/null 2>&1; check no-figure "$?" 1
 check says-why "$(run meter host 2>&1 | grep -c "Not logged in")" 1
 run start host "$t/brief" >/dev/null 2>&1; check no-figure-starts-nothing "$?:$(cat "$t/home/started" 2>/dev/null)" 1:
@@ -48,6 +50,9 @@ $(cat "$t/brief")"
 check default-home "$(run start host "$t/brief" 2>/dev/null | head -1)" "cwd=$t/home args=[-p][--model][sonnet]"
 check chosen-login "$(run start --claude "env A=b claude+two" host "$t/brief" 2>&1 >/dev/null | grep -c second-login)" 2
 check chosen-login-meter "$(run meter --claude claude+two host 2>&1 >/dev/null)" second-login
+mkdir -p "$t/home/.config/caih"; echo ': "${CLCD_CLAUDE:=claude+two}"' > "$t/home/.config/caih/clcd.sh"
+check login-from-settings "$(env -u XDG_CONFIG_HOME -u CLCD_SETTINGS -u CLCD_CLAUDE PATH="$t/bin:$PATH" HOME="$t/home" CLCD_SSH="$t/bin/ssh" FAKE_INFO="$info" "$here/clcd" meter host 2>&1 >/dev/null)" second-login
+rm -rf "$t/home/.config"
 rm -f "$t/home/started"
 windows 0.95
 run start host "$t/brief" >/dev/null 2>&1; check refuses-above "$?:$(cat "$t/home/started" 2>/dev/null)" 4:

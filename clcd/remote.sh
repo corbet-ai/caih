@@ -38,9 +38,9 @@ for line in sys.stdin:
         said = str(message.get("result"))[:200]
     if not isinstance(info, dict):
         continue
-    windows = dict(info.get("unifiedWindows") or {})
-    windows.setdefault(info.get("rateLimitType") or "unknown", info)
-    for name, w in windows.items():
+    windows = list((info.get("unifiedWindows") or {}).items())
+    windows.append((info.get("rateLimitType") or "unknown", info))
+    for name, w in windows:
         used = 1.0 if w.get("status") == "rejected" else w.get("utilization")
         if used is not None:
             seen.append((float(used), int(w.get("resetsAt") or 0), name))
@@ -92,7 +92,7 @@ case $cmd in
     dest=$1; brief=$2; shift 2
     if [ "${1:-}" = -- ]; then shift; fi
     destination "$dest"
-    [ -f "$brief" ] && [ -s "$brief" ] || die "$brief is empty or missing"
+    [ -f "$brief" ] && [ -r "$brief" ] && [ -s "$brief" ] || die "$brief is empty, missing or not readable"
     [[ $max =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]] || die "--max-util: a number from 0 to 1, not $max"
     read -r window util reset < <(meter "$dest") || die "could not read the meter on $dest" 1
     state=$(python3 -I -c 'import sys
