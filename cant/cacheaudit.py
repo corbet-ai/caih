@@ -157,8 +157,8 @@ def agg(rs, label):
     for r in rs:
         comp.update(r["comp"])
     print(f"AGG {label}: runs={len(rs)} turns_med={statistics.median(r['turns'] for r in rs)} fresh={S('fresh')} c5m={S('c5')} c1h={S('c1')} "
-          f"read={S('read')} out={S('out')} read_share={S("read")/max(allin,1):.3f} sdk=${sdk:.2f} est=${est:.2f} "
-          f"$input={comp['input']:.2f} $write={comp['write']:.2f} ({comp["write"]/max(est,1e-9):.0%}) $read={comp['read']:.2f} ({comp["read"]/max(est,1e-9):.0%}) $out={comp['out']:.2f} ({comp["out"]/max(est,1e-9):.0%})")
+          f"read={S('read')} out={S('out')} read_share={S('read')/max(allin,1):.3f} sdk=${sdk:.2f} est=${est:.2f} "
+          f"$input={comp['input']:.2f} $write={comp['write']:.2f} ({comp['write']/max(est,1e-9):.0%}) $read={comp['read']:.2f} ({comp['read']/max(est,1e-9):.0%}) $out={comp['out']:.2f} ({comp['out']/max(est,1e-9):.0%})")
     fr = [r["fr"] for r in rs if r["fr"] is not None] or [0]; fc = [r["fc"] for r in rs if r["fc"] is not None] or [0]
     print(f"    first turn: read median {statistics.median(fr)} create median {statistics.median(fc)}; per-run median: cost ${statistics.median(r['sdk'] for r in rs):.2f}")
 
@@ -271,7 +271,12 @@ for r in rows:
             s_ += lost * (rt[1] - rt[3]) / 1e6 - (w - lost) * (rt[2] - rt[1]) / 1e6
         pol.append((r["name"], r["model"], r["sdk"], s_, pr["n"]))
 if pol:
-    print(f"POLICY GROUP: {len(pol)} runs, mean cost ${statistics.mean(p[2] for p in pol):.2f}, mean saving ${statistics.mean(p[3] for p in pol):.2f} ({statistics.mean(p[3]/p[2] for p in pol):.0%} of their cost), median saving ${statistics.median(p[3] for p in pol):.2f}; others: {len(rows)-len(pol)} runs mean cost ${statistics.mean(r['sdk'] for r in rows if r['name'] not in {p[0] for p in pol}):.2f}")
+    names = {p[0] for p in pol}
+    others = [r["sdk"] for r in rows if r["name"] not in names]
+    other_mean = f"${statistics.mean(others):.2f}" if others else "n/a"
+    shares = [p[3] / p[2] for p in pol if p[2]]  # a run with no cost has no share
+    share = f"{statistics.mean(shares):.0%}" if shares else "n/a"
+    print(f"POLICY GROUP: {len(pol)} runs, mean cost ${statistics.mean(p[2] for p in pol):.2f}, mean saving ${statistics.mean(p[3] for p in pol):.2f} ({share} of their cost), median saving ${statistics.median(p[3] for p in pol):.2f}; others: {len(others)} runs mean cost {other_mean}")
 # chunked waits: each expiry replaced by k = ceil(gap/270)-1 extra warm turns that read the previous context
 sv = 0.0; ex = 0.0
 for (name, model, lost, gap, cause, sub, td) in misses:

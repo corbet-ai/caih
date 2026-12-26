@@ -15,7 +15,7 @@ spending cap (`--max-usd`).
 | `--cwd` | `$CREDITRUN_CWD`, else `cwd` of the settings file, else the current directory | working directory of the worker (project settings load from here) |
 | `--name` | brief stem + timestamp | run name; letters, digits, `.`, `_`, `-` |
 | `--org` | `default_org` of the settings file, else `default` | row of the settings file (below); a key for a whole organization needs its `workspace`, sent as the header `anthropic-workspace-id` |
-| `--max-usd` | none | SDK `max_budget_usd`; the run ends with `error_max_budget_usd` (exit 1) |
+| `--max-usd` | none | a number above 0 (else exit 2), given to the SDK as `max_budget_usd`. The cap is an estimate that the SDK checks between turns, so a run can pass it; then it ends with `error_max_budget_usd` or an overshoot line, exit 1 |
 | `--cache-ttl` | `5m` (or `$CREDITRUN_CACHE_TTL`) | prompt-cache lifetime. `1h` sets `CLAUDE_CODE_PROMPT_CACHE_TTL` and `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` in the worker (Claude Code 2.1.242 or later) |
 
 - Worker: all built-in tools (Claude Code preset), `bypassPermissions`, user + project + local settings loaded.
@@ -26,11 +26,11 @@ spending cap (`--max-usd`).
 - Cache line: before the summary line, stderr carries `creditrun: <name> cache ttl=<5m|1h> read_share=<x> read=<n> write_5m=<n> write_1h=<n> fresh=<n> out=<n>` (summed over every model of the run; a `WARNING` is added when 1h was asked for and only 5m writes arrived). The summary line is unchanged, so `cost_usd=` parsers keep working.
 - When to use `--cache-ttl 1h`: the 5-minute cache is read free of any write price while a worker keeps working, but a tool call that runs longer than five minutes (a CI wait, a queue, a build) lets it expire and the next turn re-writes the whole context at the write price. The hour costs 60 percent more per write, so it pays only for runs that wait; keep the default for runs that do not.
 - Test: `~/.local/share/creditrun/venv/bin/python -I cant/creditrun.test.py` (no network, no key).
-- Audit: `python3 -I cacheaudit.py YYYY-MM-DD` reads the day's logs and transcripts and prints the cache use per run, the expiries by cause and by the long call that preceded them, and what `--cache-ttl 1h` or shorter waits would have saved (read-only).
+- Audit: `python3 -I cant/cacheaudit.py YYYY-MM-DD` reads the day's logs and transcripts and prints the cache use per run, the expiries by cause and by the long call that preceded them, and what `--cache-ttl 1h` or shorter waits would have saved (read-only).
 
 ## Settings
 
-The key comes from `CREDITRUN_KEY` or `CREDITRUN_KEY_COMMAND`, or from the file
+The key comes from `CREDITRUN_KEY` or `CREDITRUN_KEY_COMMAND`, which win, or else from the file
 `~/.config/caih/cant.toml` (or `CANT_SETTINGS`):
 
 ```toml

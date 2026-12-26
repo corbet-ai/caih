@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import dataclasses
 import json
+import math
 import os
 import re
 import subprocess
@@ -52,13 +53,13 @@ def fail(msg: str, code: int = 2) -> "None":
 
 
 def read_key(org: str) -> str:
-    """The key of `org`: its key_command, else CREDITRUN_KEY or CREDITRUN_KEY_COMMAND."""
+    """The key: CREDITRUN_KEY or CREDITRUN_KEY_COMMAND, else the key_command of `org`."""
     direct = os.environ.pop("CREDITRUN_KEY", "")
     command = os.environ.pop("CREDITRUN_KEY_COMMAND", "")
-    if org in ORGS:
-        direct, command = "", ORGS[org].get("key_command", "")
-    elif ORGS or org != "default":
+    if org not in ORGS and (ORGS or org != "default"):
         fail(f"unknown --org '{org}' (known: {', '.join(ORGS) or 'default'}; settings file {SETTINGS})")
+    if not (direct or command):  # a key given in the environment wins over the row
+        command = ORGS.get(org, {}).get("key_command", "")
     if direct:
         return direct
     if not command:
@@ -166,17 +167,20 @@ async def run(args, prompt: str, key: str) -> int:
     finally:
         await gen.aclose()
 
-    ok = error is None and result is not None and not result.is_error
+    cost = result.total_cost_usd if result and result.total_cost_usd is not None else 0.0
+    overshoot = args.max_usd is not None and cost > args.max_usd
+    ok = error is None and result is not None and not result.is_error and not overshoot
     if result is not None and result.result:
-        print(result.result)
+        print(result.result.replace(key, "[redacted]"))
     if error:
         print(f"creditrun: error: {error}", file=sys.stderr)
     elif result is None:
         print("creditrun: error: no result message received", file=sys.stderr)
     elif result.is_error:
         detail = result.subtype + (f" {result.errors}" if getattr(result, "errors", None) else "")
-        print(f"creditrun: error: {detail}", file=sys.stderr)
-    cost = result.total_cost_usd if result and result.total_cost_usd is not None else 0.0
+        print(f"creditrun: error: {detail.replace(key, '[redacted]')}", file=sys.stderr)
+    if overshoot:
+        print(f"creditrun: error: cost estimate {cost:.4f} USD is over the cap of {args.max_usd} USD", file=sys.stderr)
     turns = result.num_turns if result else 0
     if result is not None:
         print(cache_line(args.name, cache_summary(result.model_usage, result.usage), args.cache_ttl), file=sys.stderr)
@@ -205,6 +209,9 @@ def main() -> int:
     args = p.parse_args()
     if args.cache_ttl not in ("5m", "1h"):  # a default taken from the environment is not checked by argparse
         fail(f"CREDITRUN_CACHE_TTL must be 5m or 1h, not '{args.cache_ttl}'")
+
+    if args.max_usd is not None and not (math.isfinite(args.max_usd) and args.max_usd > 0):
+        fail(f"--max-usd must be a number above 0, not {args.max_usd}")
 
     brief = Path(args.brief).expanduser()
     if not brief.is_file():

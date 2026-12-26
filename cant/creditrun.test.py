@@ -5,10 +5,17 @@ Run with the interpreter of creditrun's venv (it holds claude_agent_sdk):
     ~/.local/share/creditrun/venv/bin/python -I creditrun.test.py
 No network, no key, no SDK call.
 """
+import asyncio
 import importlib.util
+import io
+import os
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("creditrun", Path(__file__).resolve().with_name("creditrun.py"))
 cr = importlib.util.module_from_spec(spec)
@@ -85,6 +92,83 @@ class CacheLine(unittest.TestCase):
     def test_the_summary_line_marker_is_untouched(self):
         # the router parses "cost_usd=" from the final line; the cache line must not contain it
         self.assertNotIn("cost_usd=", cr.cache_line("r3", cr.cache_summary(MU), "5m"))
+
+
+KEY = "sk-test-not-a-real-key"
+
+
+class FakeSystem:
+    subtype = "init"
+    data = {"apiKeySource": "ANTHROPIC_API_KEY"}
+
+
+class FakeResult:
+    def __init__(self, text="done", errors=None, cost=0.5, is_error=False):
+        self.result, self.errors, self.total_cost_usd, self.is_error = text, errors, cost, is_error
+        self.subtype = "error_during_execution" if is_error else "success"
+        self.num_turns, self.model_usage, self.usage = 1, None, None
+
+
+def run_with(result, max_usd=None):
+    async def fake_query(prompt, options):
+        yield FakeSystem()
+        yield result
+
+    args = SimpleNamespace(model="haiku", cwd=Path("."), org="default", cache_ttl="5m", max_usd=max_usd, name="t")
+    out, err = io.StringIO(), io.StringIO()
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(
+            cr, query=fake_query, SystemMessage=FakeSystem, ResultMessage=FakeResult, STATE=Path(tmp), ORGS={}), \
+            redirect_stdout(out), redirect_stderr(err):
+        code = asyncio.run(cr.run(args, "p", KEY))
+    return code, out.getvalue(), err.getvalue()
+
+
+class Run(unittest.TestCase):
+    def test_key_is_redacted_in_result_and_errors(self):
+        code, out, err = run_with(FakeResult(text=f"saw {KEY}", errors=[f"bad {KEY}"], is_error=True))
+        self.assertEqual(code, 1)
+        self.assertNotIn(KEY, out + err)
+        self.assertIn("saw [redacted]", out)
+        self.assertIn("bad [redacted]", err)
+
+    def test_overshoot_of_the_cap_is_exit_1(self):
+        code, _, err = run_with(FakeResult(cost=0.5), max_usd=0.4)
+        self.assertEqual(code, 1)
+        self.assertIn("over the cap", err)
+        self.assertIn("exit=error", err)
+
+    def test_cost_at_the_cap_is_ok(self):
+        self.assertEqual(run_with(FakeResult(cost=0.5), max_usd=0.5)[0], 0)
+
+
+class MaxUsd(unittest.TestCase):
+    def test_only_finite_numbers_above_zero(self):
+        for bad in ("0", "-1", "nan", "inf"):
+            err = io.StringIO()
+            with mock.patch.object(sys, "argv", ["creditrun", "--max-usd", bad, "none.md"]), redirect_stderr(err):
+                with self.assertRaises(SystemExit) as stop:
+                    cr.main()
+            self.assertEqual(stop.exception.code, 2, bad)
+            self.assertIn("--max-usd", err.getvalue(), bad)
+
+
+class ReadKey(unittest.TestCase):
+    ROW = {"work": {"key_command": "echo from-row"}}
+
+    def key(self, env):
+        with mock.patch.object(cr, "ORGS", self.ROW), mock.patch.dict(os.environ, env):
+            for name in {"CREDITRUN_KEY", "CREDITRUN_KEY_COMMAND"} - set(env):
+                os.environ.pop(name, None)
+            return cr.read_key("work")
+
+    def test_row_without_environment(self):
+        self.assertEqual(self.key({}), "from-row")
+
+    def test_environment_key_wins(self):
+        self.assertEqual(self.key({"CREDITRUN_KEY": "from-env"}), "from-env")
+
+    def test_environment_command_wins(self):
+        self.assertEqual(self.key({"CREDITRUN_KEY_COMMAND": "echo from-env-command"}), "from-env-command")
 
 
 if __name__ == "__main__":
