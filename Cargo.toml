@@ -6,6 +6,8 @@ license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 description = "Harnesses and safe subprocess execution, structured error classification, and output parsing"
 repository = "https://git.corbet.ch/corbet-ai/caih"
 publish = true
+# The launcher and worker scripts are not part of the library package.
+exclude = ["/clcd", "/cocd", "/cant", "/sessions", "/ccdx", "/cgmn", "/cgrk"]
 
 [[bin]]
 name = "caih"

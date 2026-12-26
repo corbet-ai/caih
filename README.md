@@ -9,6 +9,20 @@ The crate is consumed by `corbet-ai/cai`. That repository's own `h/` copy is
 deleted by slice 04 once a release exists; until then the two copies coexist
 deliberately.
 
+## Launchers and workers
+
+The programs the cards start, and their neighbours, live in folders of their own:
+
+| Folder | What it holds |
+|---|---|
+| [`clcd/`](clcd/README.md) | Claude Code: `claude-go`, `claude-free`, `claude-fla` |
+| [`cocd/`](cocd/README.md) | opencode: `opencode-run` |
+| [`cant/`](cant/README.md) | Anthropic API with a spending cap: `creditrun` |
+| [`sessions/`](sessions/README.md) | `chat-export` |
+| [`ccdx/`](ccdx/README.md), [`cgmn/`](cgmn/README.md), [`cgrk/`](cgrk/README.md) | Codex, Gemini, Grok: empty today |
+
+They are not part of the `caih` crate or its release.
+
 ## Errors
 
 `ErrorInfo` is a fixed `kind` with optional numbers: `exit_code`, `length` (of
