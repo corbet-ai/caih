@@ -20,7 +20,8 @@ The programs the cards start, and their neighbours, live in folders of their own
 | [`cant/`](cant/README.md) | Anthropic API with a spending cap: `creditrun` |
 | [`sessions/`](sessions/README.md) | `chat-export` |
 | [`cage/`](cage/README.md) | `cage`: run one harness so that it writes one directory only |
-| [`ccdx/`](ccdx/README.md), [`cgmn/`](cgmn/README.md), [`cgrk/`](cgrk/README.md) | Codex, Gemini, Grok: empty today |
+| [`ccdx/`](ccdx/README.md), [`cgmn/`](cgmn/README.md) | Codex and Gemini, started with `caih run` (cage settings examples) |
+| [`cgrk/`](cgrk/README.md) | Grok: empty today |
 
 They are not part of the `caih` crate or its release.
 
@@ -59,7 +60,8 @@ with `--safe-mode`, which the confined launches set, it starts none.
 
 ## Binary
 
-`caih` is a thin inspector over the library (it never executes a harness).
+`caih` is a thin front end over the library: `cards`, `validate` and `sessions`
+only inspect, while `run` starts one launch from its card.
 
 ```
 caih cards [--cards-dir DIR] [--json]
@@ -68,6 +70,8 @@ caih sessions list      [--sessions-file FILE] [--cards-dir DIR] [--json]
 caih sessions declare   --id ID --harness H --launch L [--order-id OID] [--note TEXT]
                         [--sessions-file FILE] [--cards-dir DIR]
 caih sessions set-state --id ID --state STATE [--sessions-file FILE] [--cards-dir DIR]
+caih run HARNESS LAUNCH --dir DIR --brief FILE (--cage PROGRAM | --no-cage)
+       [--model M] [--timeout SECS] [--cards-dir DIR] [--json]
 ```
 
 `cards` prints a table (`harness  binary  model_flag  quota_reading`, one line
@@ -75,6 +79,28 @@ per card). `--json` emits the card array as JSON (the same shape `load_cards`
 returns). `validate` loads and validates the cards and prints `ok: N cards`.
 A launch's `brief_via` is `stdin` or `file-arg`: the text of a brief never
 appears in the arguments, and any other value fails to load.
+
+`run` starts one launch from its card. It reads the cards from `--cards-dir`,
+else the built-in ones; `--dir` must exist and becomes the harness's working
+directory, and `--brief` must be a regular file. A `stdin` brief is given on
+the harness's stdin; a `file-arg` brief is copied into the directory as
+`brief.md` (a different file already there refuses the run), because a cage
+shows nothing outside the directory. `{model}` in the launch's arguments
+needs `--model`, and any other placeholder left over refuses the run with
+nothing started. Exactly one of `--cage PROGRAM` (an absolute path; the
+harness runs as `PROGRAM DIR argv...`) and `--no-cage` is required; a launch
+with `confinement` or `sandbox_profile` is refused with `--no-cage`, and a
+remote launch is always refused. `--timeout` may only shorten the launch's
+own `timeout_secs`. Without `--json` the answer goes to stdout and one line
+of tokens, cost and time to stderr; with `--json` one object reports
+harness, launch, model, session id, answer, tokens in/out/cached, cost,
+seconds, the harness's exit code, error kind and retry time, with `null` for
+whatever the harness did not report. Exit codes: 0 only when the harness
+ended 0 and its parsed answer has no error, 1 when it failed or its answer
+is an error, 2 when nothing was started, 124 on the time limit and 130/143
+when interrupted.
+
+    caih run codex codex-astra --dir ./work --brief ./brief.md --cage /absolute/path/to/cage --model MODEL
 
 A launch may declare `confinement`: `read-only` (read and search the workspace,
 nothing else) or `workspace` (edit in the workspace and run cargo, ls, cat and
@@ -137,8 +163,8 @@ In the library `load_cards` reads a directory and `embedded_cards` returns the
 cards of this repository, compiled in.
 
 Cards directory resolution: `--cards-dir`, then `$CAIH_CARDS_DIR`, then
-`./cards`. Exit codes: `0` success, `2` usage error, `1` load/validation
-failure.
+`./cards` (`run` instead takes `--cards-dir`, else the built-in cards).
+Exit codes: `0` success, `2` usage error, `1` load/validation failure.
 
 What ran is read from the harness's output where it reports it: `claude-json`
 gives the session id and the model (of several, the one with the most output

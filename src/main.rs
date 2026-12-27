@@ -7,7 +7,7 @@ use caih::sessions::{Session, SessionRegistry, SessionState, now_rfc3339, valida
 
 fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code),
         Err(Error::Usage(msg)) => {
             eprintln!("{msg}");
             ExitCode::from(2)
@@ -24,18 +24,19 @@ enum Error {
     Failure(String),
 }
 
-fn run() -> Result<(), Error> {
+fn run() -> Result<u8, Error> {
     let mut args = std::env::args().skip(1);
     let Some(cmd) = args.next() else {
         return Err(Error::Usage(usage()));
     };
     match cmd.as_str() {
-        "cards" => cmd_cards(args.collect()),
-        "validate" => cmd_validate(args.collect()),
-        "sessions" => cmd_sessions(args.collect()),
+        "cards" => cmd_cards(args.collect()).map(|()| 0),
+        "validate" => cmd_validate(args.collect()).map(|()| 0),
+        "sessions" => cmd_sessions(args.collect()).map(|()| 0),
+        "run" => cmd_run(args.collect()),
         "-h" | "--help" | "help" => {
             print!("{USAGE}");
-            Ok(())
+            Ok(0)
         }
         other => Err(Error::Usage(format!("unknown command: {other}\n\n{USAGE}"))),
     }
@@ -47,6 +48,7 @@ Usage: caih <command> [options]
 Commands:
   cards     List harness cards (text table, or JSON with --json)
   validate  Load and validate harness cards
+  run       Start one launch from its card (see `caih run --help`)
   sessions  Record and inspect session lifecycle (see `caih sessions --help`)
 
 Options:
@@ -74,6 +76,19 @@ Options:
   --order-id <OID>        Optional order id (declare)
   --note <TEXT>           Optional note, at most 120 chars (declare)
   --state <STATE>         New state (set-state)
+";
+
+const RUN_USAGE: &str = "\
+Usage: caih run HARNESS LAUNCH --dir DIR --brief FILE (--cage PROGRAM | --no-cage)
+              [--model M] [--timeout SECS] [--cards-dir DIR] [--json]
+
+Start one launch of a harness card in DIR with FILE as its brief. Without
+--cards-dir the cards built into the program are used. A launch that needs a
+cage (confinement or a sandbox profile) is refused with --no-cage, and a
+remote launch is always refused. --timeout may only shorten the launch's
+own timeout. Exit codes: 0 harness ended 0 with no error in its answer,
+1 the harness failed or its answer is an error, 2 nothing was started,
+124 time limit, 130/143 interrupted.
 ";
 
 fn usage() -> String {
@@ -353,6 +368,177 @@ fn cmd_sessions_set_state(opts: SessionsOpts) -> Result<(), Error> {
     reg.append(&next)
         .map_err(|e| Error::Failure(format!("{e:#}")))?;
     Ok(())
+}
+
+#[derive(Default)]
+struct RunOpts {
+    dir: Option<PathBuf>,
+    brief: Option<PathBuf>,
+    cage: Option<PathBuf>,
+    no_cage: bool,
+    model: Option<String>,
+    timeout_secs: Option<u64>,
+    cards_dir: Option<PathBuf>,
+    json: bool,
+    positional: Vec<String>,
+}
+
+fn parse_run_opts(args: Vec<String>) -> Result<RunOpts, Error> {
+    let mut opts = RunOpts::default();
+    let mut it = args.into_iter();
+    // A value option takes the rest of its own argument after `=`, else the next one.
+    fn take(
+        it: &mut std::vec::IntoIter<String>,
+        inline: Option<String>,
+        name: &str,
+    ) -> Result<String, Error> {
+        match inline {
+            Some(val) if !val.is_empty() => Ok(val),
+            Some(_) => Err(Error::Usage(format!("{name} requires a value"))),
+            None => it
+                .next()
+                .ok_or_else(|| Error::Usage(format!("{name} requires a value"))),
+        }
+    }
+    while let Some(arg) = it.next() {
+        let (name, inline) = match arg.split_once('=') {
+            Some((head, val)) if head.starts_with("--") => (head.to_owned(), Some(val.to_owned())),
+            _ => (arg.clone(), None),
+        };
+        match name.as_str() {
+            "--dir" => {
+                opts.dir = Some(PathBuf::from(take(&mut it, inline, "--dir")?));
+            }
+            "--brief" => {
+                opts.brief = Some(PathBuf::from(take(&mut it, inline, "--brief")?));
+            }
+            "--cage" => {
+                opts.cage = Some(PathBuf::from(take(&mut it, inline, "--cage")?));
+            }
+            "--model" => {
+                opts.model = Some(take(&mut it, inline, "--model")?);
+            }
+            "--timeout" => {
+                let val = take(&mut it, inline, "--timeout")?;
+                opts.timeout_secs = Some(val.parse::<u64>().map_err(|_| {
+                    Error::Usage("--timeout must be a whole number of seconds".to_string())
+                })?);
+            }
+            "--cards-dir" => {
+                opts.cards_dir = Some(PathBuf::from(take(&mut it, inline, "--cards-dir")?));
+            }
+            "--no-cage" => {
+                if inline.is_some() {
+                    return Err(Error::Usage("--no-cage takes no value".to_string()));
+                }
+                opts.no_cage = true;
+            }
+            "--json" => {
+                if inline.is_some() {
+                    return Err(Error::Usage("--json takes no value".to_string()));
+                }
+                opts.json = true;
+            }
+            "-h" | "--help" => {
+                print!("{RUN_USAGE}");
+                std::process::exit(0);
+            }
+            other if other.starts_with('-') => {
+                return Err(Error::Usage(format!(
+                    "unknown option: {other}\n\n{RUN_USAGE}"
+                )));
+            }
+            _ => opts.positional.push(arg),
+        }
+    }
+    Ok(opts)
+}
+
+fn shown(value: Option<u64>) -> String {
+    value.map_or_else(|| "-".to_owned(), |n| n.to_string())
+}
+
+/// Thin command line around [`caih::run_launch`]: parse, load the cards, print, exit.
+fn cmd_run(args: Vec<String>) -> Result<u8, Error> {
+    let opts = parse_run_opts(args)?;
+    if opts.positional.len() != 2 {
+        return Err(Error::Usage(format!(
+            "usage: caih run HARNESS LAUNCH --dir DIR --brief FILE (--cage PROGRAM | --no-cage)\n\n{RUN_USAGE}"
+        )));
+    }
+    let dir = required(opts.dir.clone(), "--dir")?;
+    let brief = required(opts.brief.clone(), "--brief")?;
+    // A card that will not load starts nothing: exit 2, like every other refusal here.
+    let cards = match &opts.cards_dir {
+        Some(dir) => caih::load_cards(dir),
+        None => caih::embedded_cards(),
+    }
+    .map_err(|e| Error::Usage(format!("{e:#}")))?;
+    let request = caih::LaunchRequest {
+        harness: opts.positional[0].clone(),
+        launch: opts.positional[1].clone(),
+        dir,
+        brief,
+        model: opts.model.clone(),
+        timeout_secs: opts.timeout_secs,
+        cage: opts.cage.clone(),
+        no_cage: opts.no_cage,
+    };
+    let result = caih::run_launch(&cards, &request).map_err(|e| Error::Usage(e.to_string()))?;
+
+    if opts.json {
+        let error_kind = match result.error {
+            Some(error) => serde_json::to_value(error.kind).unwrap_or(serde_json::Value::Null),
+            None => serde_json::Value::Null,
+        };
+        let object = serde_json::json!({
+            "harness": result.harness,
+            "launch": result.launch,
+            "model": result.model,
+            "session_id": result.session_id,
+            "answer": result.answer,
+            "tokens_in": result.tokens_in,
+            "tokens_out": result.tokens_out,
+            "tokens_cached": result.tokens_cached,
+            "cost": result.cost,
+            "seconds": result.seconds,
+            "exit_code": result.exit_code,
+            "error_kind": error_kind,
+            "retry_after_secs": result.retry_after_secs,
+            "stderr": result.stderr,
+        });
+        println!(
+            "{}",
+            serde_json::to_string(&object)
+                .map_err(|e| Error::Failure(format!("serialize run result: {e}")))?
+        );
+        return Ok(u8::try_from(result.result_code).unwrap_or(1));
+    }
+
+    if let Some(answer) = &result.answer {
+        print!("{answer}");
+        if !answer.is_empty() && !answer.ends_with('\n') {
+            println!();
+        }
+        io::stdout()
+            .flush()
+            .map_err(|e| Error::Failure(format!("write answer: {e}")))?;
+    }
+    if let Some(reason) = &result.stderr {
+        eprintln!("{}", reason.trim_end());
+    }
+    let cost = result
+        .cost
+        .map_or_else(|| "-".to_owned(), |c| c.to_string());
+    eprintln!(
+        "tokens_in={} tokens_out={} tokens_cached={} cost={} seconds={:.3}",
+        shown(result.tokens_in),
+        shown(result.tokens_out),
+        shown(result.tokens_cached),
+        cost,
+        result.seconds
+    );
+    Ok(u8::try_from(result.result_code).unwrap_or(1))
 }
 
 /// Byte-compatible with `cai`'s table::render: left-aligned columns separated by two spaces,

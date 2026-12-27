@@ -4,6 +4,7 @@
 pub mod cards;
 pub mod error;
 pub mod harness;
+pub mod launch;
 pub mod proc;
 pub mod sessions;
 
@@ -14,6 +15,7 @@ pub use cards::{
 };
 pub use error::{ErrorInfo, ErrorKind};
 pub use harness::{Output, Parsed};
+pub use launch::{LaunchError, LaunchRequest, LaunchResult, run_launch};
 pub use proc::{
     HarnessOutcome, MissingEnv, Outcome, RequiresEnv, Spec, group_runs, minimal_env,
     minimal_env_unset, required_env,
