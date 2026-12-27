@@ -3,6 +3,7 @@
 #
 #   claude-go    [--name WORKER] [--model ID] -- <claude args...>                  opencode Go
 #   claude-go    usage                                                             what is left of the plan; no model call
+#   claude-go    check [--hook]                                                    fails when the plan is too low to start
 #   claude-free  [--provider P] [--name WORKER] [--model ID] -- <claude args...>   a provider's free tier
 #   claude-fla   [--name WORKER] [--model ID] -- <claude args...>                  a FreeLLMAPI pool
 #   claude-fla   models                                                            the pool's model ids
@@ -42,10 +43,11 @@ free_provider() {
     *) die "unknown provider $1 (known: modelscope longcat)" ;;
   esac
 }
-prov=''; list=0; usage=0
+prov=''; list=0; usage=0; check=0; hook=0
 case $me in
   claude-go) name=${CLAUDE_GO_NAME:-default}; model=${CLAUDE_GO_MODEL:-deepseek-v4.1-flash}; home=${CLAUDE_GO_HOME:-$HOME/.local/state/claude-go}
-    if [ "${1:-}" = usage ]; then usage=1; shift; fi ;;
+    if [ "${1:-}" = usage ]; then usage=1; shift; fi
+    if [ "${1:-}" = check ]; then check=1; shift; if [ "${1:-}" = --hook ]; then hook=1; shift; fi; fi ;;
   claude-free) prov=${CLAUDE_FREE_PROVIDER:-longcat}; name=${CLAUDE_FREE_NAME:-default}; model=''; home=${CLAUDE_FREE_HOME:-$HOME/.local/state/claude-free} ;;
   claude-fla) name=${CLAUDE_FLA_NAME:-default}; model=auto; home=${CLAUDE_FLA_HOME:-$HOME/.local/state/claude-fla}
     if [ "${1:-}" = models ]; then list=1; shift; fi ;;
@@ -65,7 +67,8 @@ done
 case $me in
   claude-go)
     url=https://opencode.ai/inference/go/anthropic
-    key=$(need CLAUDE_GO_KEY) || exit 2
+    # The hook runs inside the worker, which has the key only as its token.
+    if [ "$hook" = 1 ]; then key=${ANTHROPIC_AUTH_TOKEN:-}; else key=$(need CLAUDE_GO_KEY) || exit 2; fi
     cfg=$home/$name ;;
   claude-free)
     free_provider "$prov"
@@ -86,15 +89,74 @@ case $me in
     cfg=$home/$name ;;
 esac
 [ -n "$key" ] && [ -n "$url" ] || die "empty key or address"
-if [ "$usage" = 1 ]; then
-  # One line per window, with tabs: plan, window, percent LEFT, reset. The reply gives the percent used.
-  bearer "$key" | curl -K - -fsS -m 20 "${CLAUDE_GO_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}" | python3 -I -c '
+# The OpenCode Go plan. Its console can go on with paid balance when the plan is used up, without an error,
+# so nothing is started once a window is under its reserve. The reserves are percent left of each window.
+# One line per window, with tabs: plan, window, percent LEFT, reset. The reply gives the percent used.
+fetch_usage() {
+  bearer "$key" | curl -K - -fsS -m 6 "${CLAUDE_GO_USAGE_URL:-https://opencode.ai/inference/go/v1/usage}" 2>/dev/null | python3 -I -c '
 import json, sys
 names = {"rolling": "5 hour", "weekly": "weekly", "monthly": "monthly"}
-for key, window in json.load(sys.stdin)["usage"].items():
+usage = json.load(sys.stdin)["usage"]
+if not set(names) <= set(usage):
+    sys.exit(1)
+for key, window in usage.items():
     left = max(0.0, 100.0 - float(window["percent"])) if window["status"] == "ok" else 0.0
-    print("OpenCode Go", names.get(key, key), f"{left:g}%", window.get("resetsAt") or "", sep="\t")' 2>/dev/null \
-    || die "no usable reply about the plan" 1
+    print("OpenCode Go", names.get(key, key), f"{left:g}%", window.get("resetsAt") or "", sep="\t")' 2>/dev/null
+}
+# enough FIVE WEEK MONTH: reads such lines; fails, saying why, when a window is under its reserve, empty or missing.
+enough() {
+  awk -F'\t' -v five="$1" -v week="$2" -v month="$3" '
+    { seen[$2] = 1; keep = $2 == "5 hour" ? five : $2 == "weekly" ? week : month
+      if ($3 + 0 <= 0 || $3 + 0 < keep + 0) { printf "%s %s left, keeps %s%%, resets %s\n", $2, $3, keep, $4; bad = 1; exit 1 } }
+    END { if (bad) exit 1; if (!(seen["5 hour"] && seen["weekly"] && seen["monthly"])) { print "a window is missing"; exit 1 } }'
+}
+# saved SECONDS: the last good reading, if it is at most that old.
+saved() {
+  local at age
+  [ -f "$home/usage.last" ] && read -r at < "$home/usage.last" && [[ $at =~ ^[0-9]+$ ]] || return 1
+  age=$(($(date +%s) - at))
+  [ "$age" -ge 0 ] && [ "$age" -le "$1" ] || return 1
+  tail -n +2 "$home/usage.last"
+}
+# A new reading, three tries. Without one, a saved reading of at most 10 minutes with 30 % left in every
+# window stands in: a short outage blocks nothing while there is plenty.
+read_plan() {
+  local try out tmp
+  for try in 1 2 3; do
+    [ "$try" = 1 ] || sleep 1
+    if out=$(fetch_usage); then
+      # Keeping it is a help for later: where it cannot be written, the reading still counts.
+      if mkdir -p "$home" 2>/dev/null && tmp=$(mktemp "$home/usage.last.XXXXXX" 2>/dev/null); then
+        { date +%s && printf '%s\n' "$out"; } > "$tmp" && mv -f "$tmp" "$home/usage.last" || rm -f "$tmp"
+      fi
+      printf '%s\n' "$out"
+      return 0
+    fi
+  done
+  out=$(saved 600) && enough 30 30 30 <<< "$out" >/dev/null && printf '%s\n' "$out"
+}
+# plan_allows [SECONDS]: fails, saying why, when nothing may run on the plan. A reading that young is not read anew.
+# The words "usage limit" make a caller class the refusal as quota.
+plan_allows() {
+  local five=${CLAUDE_GO_RESERVE_5H:-10} week=${CLAUDE_GO_RESERVE_WEEK:-3} month=${CLAUDE_GO_RESERVE_MONTH:-3} v plan why
+  for v in "$five" "$week" "$month"; do
+    [[ $v =~ ^[0-9]+([.][0-9]+)?$ ]] || { echo "usage limit unknown: a reserve is not a number"; return 1; }
+  done
+  plan=$({ [ -n "${1:-}" ] && saved "$1"; } || read_plan) || { echo "usage limit unknown: no usable reading of the plan"; return 1; }
+  why=$(enough "$five" "$week" "$month" <<< "$plan") || { echo "usage limit reached: $why"; return 1; }
+}
+if [ "$usage" = 1 ]; then
+  read_plan || die "no usable reply about the plan" 1
+  exit 0
+fi
+if [ "$check" = 1 ] && [ "$hook" = 0 ]; then
+  why=$(plan_allows) || die "$why" 1
+  exit 0
+fi
+if [ "$hook" = 1 ]; then
+  # Before a tool call: a reading up to a minute old will do. "deny" stops this call, "continue" the turn.
+  why=$(plan_allows 60) || jq -n --arg why "$me: $why" '{continue: false, stopReason: $why,
+    hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $why}}'
   exit 0
 fi
 if [ "$list" = 1 ]; then
@@ -102,15 +164,29 @@ if [ "$list" = 1 ]; then
   exit 0
 fi
 
+# Nothing is created or started on a plan that is too low. The hook asks again before each tool call of the worker.
+hook_command=''
+worker_settings='{"env":{"CKG_PROFILE":"free-provider"}}'
+if [ "$me" = claude-go ]; then
+  why=$(plan_allows) || die "$why" 1
+  hook_command="$(printf '%q' "$(cd "$(dirname "$0")" && pwd)/$me") check --hook"
+  # A project's settings could switch hooks off; the command line stands above them.
+  worker_settings='{"env":{"CKG_PROFILE":"free-provider"},"disableAllHooks":false}'
+fi
+
 mkdir -p "$cfg"
 # No AI attribution in commits: the worker's own config directory does not inherit ~/.claude/settings.json,
 # so the setting is written here on every start.
 st=$cfg/settings.json
 tmp=$(mktemp "$st.XXXXXX")
+# A hook that fails or hangs blocks the call (onFailure).
+edit='.attribution = {commit: "", pr: "", sessionUrl: false} | .includeCoAuthoredBy = false
+  | if $hook == "" then . else .hooks.PreToolUse = [(.hooks.PreToolUse // [])[] | select(any(.hooks[]?; (.command // "") | endswith(" check --hook")) | not)]
+      + [{matcher: "*", hooks: [{type: "command", command: $hook, timeout: 30, onFailure: "block"}]}] end'
 if [ -s "$st" ]; then
-  jq '.attribution = {commit: "", pr: "", sessionUrl: false} | .includeCoAuthoredBy = false' "$st" > "$tmp"
+  jq --arg hook "$hook_command" "$edit" "$st" > "$tmp"
 else
-  jq '.attribution = {commit: "", pr: "", sessionUrl: false} | .includeCoAuthoredBy = false' <<< '{}' > "$tmp"
+  jq --arg hook "$hook_command" "$edit" <<< '{}' > "$tmp"
 fi || { rm -f "$tmp"; exit 1; }
 mv -f "$tmp" "$st"
 if [ "$me" = claude-fla ]; then export NODE_EXTRA_CA_CERTS=${NODE_EXTRA_CA_CERTS:-/etc/ssl/certs/ca-certificates.crt}; fi
@@ -129,4 +205,4 @@ export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 # An outside model asks a knowledge base (ckg) as one: never with the profile of the session that starts it.
 # CKG_PROFILE names the access profile of ckg, a knowledge base tool; without ckg the variable does nothing.
 export CKG_PROFILE=free-provider
-exec claude --settings '{"env":{"CKG_PROFILE":"free-provider"}}' "$@"
+exec claude --settings "$worker_settings" "$@"

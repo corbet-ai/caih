@@ -13,10 +13,35 @@ providers as data, called by three names (symlinks):
     claude-free [--provider P] [--name WORKER] [--model ID] -- -p "task"
     claude-fla models
     claude-go usage                 # what is left of the plan: window, percent, reset; no model call
+    claude-go check                 # fails, saying why, when the plan is too low to start
 
 Each worker name has its own Claude config directory. Needs `claude` on PATH;
-all three need `jq`, `claude-fla` also `curl` and `python3`.
+all three need `jq`, `claude-go` and `claude-fla` also `curl` and `python3`.
 Every start writes into that directory's `settings.json` that commits and pull requests carry no AI attribution.
+
+## The OpenCode Go plan is not overrun
+
+When the plan is used up, the provider's console can go on with money from the account's balance, without an
+error. A request cannot ask it not to. So `claude-go` itself starts nothing when a window has less left than its
+reserve, or when what is left cannot be read. There is no option to go on anyway.
+
+| Window | Kept in reserve | Variable |
+|---|---|---|
+| 5 hour | 10 % | `CLAUDE_GO_RESERVE_5H` |
+| week | 3 % | `CLAUDE_GO_RESERVE_WEEK` |
+| month | 3 % | `CLAUDE_GO_RESERVE_MONTH` |
+
+An empty window always refuses. A reading is tried three times; after that a saved one stands in if it is at most
+10 minutes old and every window in it has 30 % left.
+
+While a worker runs, a `PreToolUse` hook in its own `settings.json` asks again before a tool call (a reading up to
+a minute old will do) and stops the turn when the plan got too low. Limits of this:
+
+- A request already under way, or an answer without tool calls, can still cross a limit. The reserve only makes
+  that unlikely; only the console's own switch makes it impossible.
+- `--safe-mode` and `--bare` of Claude Code leave hooks out, and so may a second `--settings` of your own. The
+  check at the start still applies.
+- The hook needs `curl`, `python3`, `jq` and the network where the worker runs.
 
 ## Settings
 
@@ -27,6 +52,8 @@ The file is a shell file; write `: "${NAME:=value}"` so that the environment win
 | Variable | For |
 |---|---|
 | `CLAUDE_GO_KEY` | `claude-go` |
+| `CLAUDE_GO_RESERVE_5H`, `_WEEK`, `_MONTH` | `claude-go`: percent left that is not used (above) |
+| `CLAUDE_GO_USAGE_URL` | `claude-go`: where the plan is read |
 | `CLAUDE_FREE_MODELSCOPE_KEY` | `claude-free --provider modelscope` |
 | `CLAUDE_FREE_LONGCAT_KEY`, `CLAUDE_FREE_LONGCAT_URL` | `claude-free --provider longcat` |
 | `FLA_BASE_URL`, `CLAUDE_FLA_EMAIL`, `CLAUDE_FLA_PASSWORD` | `claude-fla`: the pool and its admin login |

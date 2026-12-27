@@ -13,11 +13,18 @@ for a in "$@"; do case $a in -K) cat >> "$STUB/config" ;; @-) cat >/dev/null ;; 
 case $url in
   */api/auth/login) echo '{"token":"tok-\"q\\x"}' ;;
   */api/settings/api-key) echo '{"apiKey":"key-made-up"}' ;;
-  */ok/usage) echo '{"usage":{"rolling":{"status":"ok","percent":25,"resetsAt":"2030-01-01T00:00:00.000Z"},"weekly":{"status":"limited","percent":60,"resetsAt":null}}}' ;;
+  */usage) cat "$STUB/reply" 2>/dev/null ;;
   */v1/models) echo '{"data":[{"id":"m-one"}]}' ;;
 esac
 STUB
-chmod +x "$root/bin/curl"
+# No waiting between tries.
+printf '#!/usr/bin/env bash\nexit 0\n' > "$root/bin/sleep"
+chmod +x "$root/bin/curl" "$root/bin/sleep"
+# reply USED5H USEDWEEK USEDMONTH [STATUS-OF-WEEK]: what the plan answers, in percent used.
+reply() {
+  printf '{"usage":{"rolling":{"status":"ok","percent":%s,"resetsAt":"2030-01-01T00:00:00.000Z"},"weekly":{"status":"%s","percent":%s,"resetsAt":null},"monthly":{"status":"ok","percent":%s,"resetsAt":null}}}\n' \
+    "$1" "${4:-ok}" "$2" "$3" > "$root/reply"
+}
 out=$(env -i PATH="$root/bin:$PATH" HOME="$root/home" STUB="$root" FLA_BASE_URL=http://pool.invalid \
   CLAUDE_FLA_EMAIL=a@example.invalid CLAUDE_FLA_PASSWORD=pw-made-up "$here/claude-fla" models)
 rc=$?
@@ -29,22 +36,25 @@ check no-secret-in-arguments bash -c '! grep -qE "tok-|key-made-up|pw-made-up" "
 check token-header-on-stdin grep -qF 'header = "authorization: Bearer tok-\"q\\x"' "$root/config"
 check key-header-on-stdin grep -qF 'header = "authorization: Bearer key-made-up"' "$root/config"
 go() { env -i PATH="$root/bin:$PATH" HOME="$root/home" STUB="$root" CLAUDE_GO_KEY=go-made-up CLAUDE_GO_USAGE_URL="$1" "$here/claude-go" usage 2>/dev/null; }
-check usage-is-what-is-left test "$(go http://x.invalid/ok/usage)" = "$(printf 'OpenCode Go\t5 hour\t75%%\t2030-01-01T00:00:00.000Z\nOpenCode Go\tweekly\t0%%\t')"
+reply 25 60 10 rate-limited
+check usage-is-what-is-left test "$(go http://x.invalid/ok/usage)" = "$(printf 'OpenCode Go\t5 hour\t75%%\t2030-01-01T00:00:00.000Z\nOpenCode Go\tweekly\t0%%\t\nOpenCode Go\tmonthly\t90%%\t')"
+rm -rf "$root/home/.local"
 check usage-without-a-reply test "$(go http://x.invalid/nothing; echo $?)" = 1
 check usage-keeps-the-key bash -c '! grep -q go-made-up "$1" && grep -q go-made-up "$2"' _ "$root/args" "$root/config"
 
-# Fake claude stub for launch tests.
-printf '#!/usr/bin/env bash\nexit 0\n' > "$root/bin/claude"
+# Fake claude stub for launch tests: it notes that it was started and with what.
+printf '#!/usr/bin/env bash\n[ -z "${STUB:-}" ] || printf "%%s\\n" "$@" > "$STUB/claude-args"\nexit 0\n' > "$root/bin/claude"
 chmod +x "$root/bin/claude"
 
+reply 40 40 40
 # Name traversal via --name and CLAUDE_GO_NAME must not touch $HOME/.claude/settings.json.
 mkdir -p "$root/home/.claude"
 printf '{"untouched":true}' > "$root/home/.claude/settings.json"
-env -i PATH="$root/bin:$PATH" HOME="$root/home" CLAUDE_GO_KEY=go-made-up \
+env -i PATH="$root/bin:$PATH" HOME="$root/home" CLAUDE_GO_KEY=go-made-up STUB="$root" \
   "$here/claude-go" --name ../../../.claude -- -p hi >/dev/null 2>&1
 rc_flag=$?
 check name-traversal-flag bash -c '[ "$1" = 2 ] && [ "$(cat "$2")" = '\''{"untouched":true}'\'' ]' _ "$rc_flag" "$root/home/.claude/settings.json"
-env -i PATH="$root/bin:$PATH" HOME="$root/home" CLAUDE_GO_KEY=go-made-up \
+env -i PATH="$root/bin:$PATH" HOME="$root/home" CLAUDE_GO_KEY=go-made-up STUB="$root" \
   CLAUDE_GO_NAME=../../../.claude "$here/claude-go" -- -p hi >/dev/null 2>&1
 rc_env=$?
 check name-traversal-env bash -c '[ "$1" = 2 ] && [ "$(cat "$2")" = '\''{"untouched":true}'\'' ]' _ "$rc_env" "$root/home/.claude/settings.json"
@@ -64,10 +74,10 @@ exec "$REAL_JQ" "$@"
 STUB
 chmod +x "$root/race-bin/jq"
 env -i PATH="$root/race-bin:$root/bin:$PATH" HOME="$root/race-home" CLAUDE_GO_KEY=go-made-up \
-  RACE_SEEN="$root/race-seen" REAL_JQ="$REAL_JQ" "$here/claude-go" -- -p hi >/dev/null 2>&1 &
+  STUB="$root" RACE_SEEN="$root/race-seen" REAL_JQ="$REAL_JQ" "$here/claude-go" -- -p hi >/dev/null 2>&1 &
 pid1=$!
 env -i PATH="$root/race-bin:$root/bin:$PATH" HOME="$root/race-home" CLAUDE_GO_KEY=go-made-up \
-  RACE_SEEN="$root/race-seen" REAL_JQ="$REAL_JQ" "$here/claude-go" -- -p hi >/dev/null 2>&1 &
+  STUB="$root" RACE_SEEN="$root/race-seen" REAL_JQ="$REAL_JQ" "$here/claude-go" -- -p hi >/dev/null 2>&1 &
 pid2=$!
 wait "$pid1"; rc1=$?
 wait "$pid2"; rc2=$?
@@ -77,4 +87,59 @@ leftovers=$(find "$race_dir" -name 'settings.json.*' 2>/dev/null | wc -l)
 check concurrent-settings-update bash -c '
   [ "$1" = 0 ] && [ "$2" = 0 ] && [ "$3" = 0 ] && jq -e ".includeCoAuthoredBy == false" "$4" >/dev/null 2>&1
 ' _ "$rc1" "$rc2" "$leftovers" "$race_st"
+
+# The guard: nothing starts on a plan that is too low or cannot be read.
+state=$root/home/.local/state/claude-go
+last=$state/usage.last
+run() { # run [VAR=value...] -- <claude-go arguments>: rc, $root/err, and whether claude was started
+  local vars=()
+  while [ "$1" != -- ]; do vars+=("$1"); shift; done; shift
+  rm -f "$root/claude-args"
+  env -i PATH="$root/bin:$PATH" HOME="$root/home" STUB="$root" CLAUDE_GO_KEY=go-made-up "${vars[@]}" \
+    "$here/claude-go" "$@" >"$root/out" 2>"$root/err"
+  rc=$?
+  started=0; [ -f "$root/claude-args" ] && started=1
+}
+keep() { # keep AGE-SECONDS PERCENT-LEFT: a saved reading
+  mkdir -p "$state"
+  { echo $(($(date +%s) - $1)); for w in '5 hour' weekly monthly; do printf 'OpenCode Go\t%s\t%s%%\t\n' "$w" "$2"; done; } > "$last"
+}
+starts() { rm -f "$last"; run "${@:2}" -- -p hi; check "$1" test "$rc:$started" = 0:1; }
+refused() { rm -f "$last"; run "${@:2}" -- -p hi; check "$1" test "$rc:$started" = 1:0; }
+reply 40 40 40; starts plenty-starts
+reply 90 97 97; starts at-the-reserves-starts
+reply 100 0 0; refused empty-plan
+reply 91 0 0; refused five-hour-under-10
+check refusal-says-usage-limit grep -q 'usage limit reached: 5 hour 9% left' "$root/err"
+reply 0 98 0; refused week-under-3
+reply 0 0 98; refused month-under-3
+reply 0 10 0 rate-limited; refused rate-limited-window
+reply 91 0 0; starts reserve-can-be-lowered CLAUDE_GO_RESERVE_5H=5
+printf ': "${CLAUDE_GO_RESERVE_5H:=5}"\n' > "$root/clcd.sh"; starts settings-file-sets-the-reserve CLCD_SETTINGS="$root/clcd.sh"
+reply 40 40 40; refused reserve-can-be-raised CLAUDE_GO_RESERVE_WEEK=70
+refused reserve-not-a-number CLAUDE_GO_RESERVE_WEEK=much
+echo '{"usage":{"rolling":{"status":"ok","percent":1},"weekly":{"status":"ok","percent":1}}}' > "$root/reply"; refused monthly-missing
+rm "$root/reply"; refused unreadable
+check refusal-says-unknown grep -q 'usage limit unknown' "$root/err"
+keep 120 60; run -- -p hi; check saved-recent-and-plenty-starts test "$rc:$started" = 0:1
+keep 660 60; run -- -p hi; check saved-too-old test "$rc:$started" = 1:0
+keep 120 25; run -- -p hi; check saved-too-low test "$rc:$started" = 1:0
+keep 120 60; run -- usage; check usage-prints-the-saved-one test "$rc:$(grep -c '60%' "$root/out")" = 0:3
+: > "$root/args"; reply 40 40 40; run -- usage
+check documented-usage-address grep -q 'https://opencode.ai/inference/go/v1/usage' "$root/args"
+
+# The hook: written for the worker, silent while there is enough, stops the call and the turn otherwise.
+starts hook-worker-starts
+st=$state/default/settings.json
+check hook-is-set jq -e '.hooks.PreToolUse | length == 1 and .[0].matcher == "*" and .[0].hooks[0].onFailure == "block"' "$st"
+check hooks-cannot-be-switched-off grep -q '"disableAllHooks":false' "$root/claude-args"
+command=$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$st")
+hook() { rc=0; env -i PATH="$root/bin:$PATH" HOME="$root/home" STUB="$root" ANTHROPIC_AUTH_TOKEN=go-made-up bash -c "$command" >"$root/out" 2>"$root/err" || rc=$?; }
+rm -f "$last"; reply 40 40 40; hook; check hook-allows test "$rc:$(cat "$root/out")" = 0:
+rm -f "$last"; reply 91 0 0; hook
+check hook-stops jq -e '.continue == false and .hookSpecificOutput.permissionDecision == "deny" and (.stopReason | test("usage limit"))' "$root/out"
+keep 30 60; hook; check hook-trusts-a-minute test "$rc:$(cat "$root/out")" = 0:
+keep 90 60; hook; check hook-reads-anew-after-a-minute jq -e '.continue == false' "$root/out"
+reply 40 40 40; starts hook-is-not-doubled
+check still-one-hook jq -e '.hooks.PreToolUse | length == 1' "$st"
 exit $fails

@@ -52,17 +52,29 @@ if [ "$*" = +%s ] && [ -n "${STUB_CLOCK:-}" ]; then
   echo x >> "$STUB/clock"; echo $(( $(wc -l < "$STUB/clock") * 14400 ))
 else exec "$REAL_DATE" "$@"; fi
 STUB
-chmod +x "$root/bin/"*
+# The program runs from a folder of its own, with a stand-in claude-go beside it: it refuses when the file "empty" is
+# there, and from the second question on with STUB_EMPTY_LATER. No claude-go on PATH is asked.
+mkdir -p "$root/prog"
+cp "$here/opencode-run" "$root/prog/"
+cat > "$root/prog/claude-go" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$STUB/checks"
+if [ -f "$STUB/empty" ] || { [ -n "${STUB_EMPTY_LATER:-}" ] && [ "$(wc -l < "$STUB/checks")" -gt 1 ]; }; then
+  echo "claude-go: usage limit reached: made up" >&2
+  exit 1
+fi
+STUB
+chmod +x "$root/bin/"* "$root/prog/"*
 REAL_TIMEOUT=$(command -v timeout); REAL_SLEEP=$(command -v sleep); REAL_DATE=$(command -v date)
 
 fails=0
 check() { if "${@:2}"; then echo "PASS $1"; else echo "FAIL $1"; fails=1; fi; }
 go() { # go <brief> [VAR=value...]: one call from $root, the brief as given
   local brief=$1; shift
-  rm -f "$root/runs" "$root/run-args" "$root/timeout-args" "$root/clock"; rm -rf "$root/log"
+  rm -f "$root/runs" "$root/run-args" "$root/timeout-args" "$root/clock" "$root/checks"; rm -rf "$root/log"
   ( cd "$root" && env PATH="$root/bin:$PATH" HOME="$root/home" XDG_RUNTIME_DIR="$root" COCD_SETTINGS=/dev/null \
       OPENCODE_RUN_LOG_DIR="$root/log" STUB="$root" REAL_TIMEOUT="$REAL_TIMEOUT" REAL_SLEEP="$REAL_SLEEP" REAL_DATE="$REAL_DATE" \
-      MUSE_START_POLL=1 MUSE_START_WATCHDOG=2 "$@" "$here/opencode-run" t work "$brief" 2 >"$root/out" 2>&1 )
+      MUSE_START_POLL=1 MUSE_START_WATCHDOG=2 "$@" "$root/prog/opencode-run" t work "$brief" 2 >"$root/out" 2>&1 )
   rc=$?
   runs=$(wc -l 2>/dev/null < "$root/runs" || echo 0)
 }
@@ -96,7 +108,7 @@ run_qwen_kill() {
   ( cd "$root" && exec env PATH="$root/bin:$PATH" HOME="$root/home" XDG_RUNTIME_DIR="$root" COCD_SETTINGS=/dev/null \
       OPENCODE_RUN_LOG_DIR="$root/log" STUB="$root" REAL_TIMEOUT="$REAL_TIMEOUT" REAL_SLEEP="$REAL_SLEEP" REAL_DATE="$REAL_DATE" \
       MUSE_START_POLL=1 MUSE_START_WATCHDOG=2 QWEN_FALLBACK=1 STUB_RC=1 STUB_HOLD_ON_RUN=4 \
-      "$here/opencode-run" t work brief.txt 5 >"$root/out" 2>&1 ) &
+      "$root/prog/opencode-run" t work brief.txt 5 >"$root/out" 2>&1 ) &
   runner_pid=$!
   for _ in $(seq 1 50); do
     [ -f "$root/held-ready" ] && break
@@ -128,4 +140,27 @@ go brief.txt MUSE_FREE_MODEL=free/model MUSE_MODEL=paid/model STUB_LIST_FAIL_ONC
 check session-lookup-failure-does-not-trip-free-cooldown bash -c '
   [ "$1" = 0 ] && [ ! -e "$2" ] && grep -qx "free/model" "$3"
 ' _ "$rc" "$root/opencode-run-free-cooldown" "$root/run-args"
+
+# The plan guard.
+go brief.txt
+check plan-with-room-runs test "$rc:$runs:$(cat "$root/checks")" = 0:1:check
+: > "$root/empty"
+go brief.txt
+check empty-plan-starts-nothing test "$rc:$runs" = 1:0
+check refusal-is-logged grep -q 'refused (opencode-go/.*usage limit reached' "$root/log/opencode-t.log"
+go brief.txt MUSE_MODEL=litellm/some
+check other-provider-runs-with-an-empty-plan test "$rc:$runs" = 0:1
+rm "$root/empty"
+go brief.txt STUB_RC=1 STUB_EMPTY_LATER=1
+check plan-emptied-stops-the-retry test "$rc:$runs" = 1:1
+go brief.txt MUSE_MODEL=opencode/some
+check paid-per-request-is-refused test "$rc:$runs" = 1:0
+check paid-per-request-says-so grep -q 'opencode/ models are paid per request' "$root/out"
+go brief.txt MUSE_MODEL=opencode/some-free
+check a-free-model-runs test "$rc:$runs" = 0:1
+mv "$root/prog/claude-go" "$root/claude-go.away"
+go brief.txt PATH="$root/bin:/usr/bin:/bin"
+if [ -z "$(PATH=/usr/bin:/bin command -v claude-go)" ]; then
+  check no-claude-go-refuses test "$rc:$runs" = 1:0
+fi
 exit $fails

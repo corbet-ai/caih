@@ -6,6 +6,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(mktemp -d "${TMPDIR:-/tmp}/muse-wd-test.XXXXXX")
 trap 'rm -rf "$root"' EXIT
 fails=0
+# The program runs beside a stand-in claude-go that always allows.
+mkdir -p "$root/prog"
+cp "$here/opencode-run" "$root/prog/"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$root/prog/claude-go"
+chmod +x "$root/prog/"*
 
 note() { printf '%s\n' "$*"; }
 result() { # result <name> <ok|fail> <detail>
@@ -35,7 +40,7 @@ chmod +x "$a/bin/opencode"
 t0=$(date +%s)
 env -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u OPENCODE_RUN_LOG_DIR -u COCD_SETTINGS PATH="$a/bin:$PATH" HOME="$a/home" XDG_RUNTIME_DIR="$a/xdg" STUB_PIDS="$a/pids" \
   MUSE_START_WATCHDOG=3 MUSE_START_POLL=1 \
-  "$here/opencode-run" t "$a/work" "$a/brief.txt" 3 2>"$a/stderr.txt"
+  "$root/prog/opencode-run" t "$a/work" "$a/brief.txt" 3 2>"$a/stderr.txt"
 rc=$?
 elapsed=$(( $(date +%s) - t0 ))
 log="$a/home/.local/state/opencode-run/opencode-t.log"
@@ -85,7 +90,7 @@ chmod +x "$b/bin/opencode"
 t0=$(date +%s)
 env -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u OPENCODE_RUN_LOG_DIR -u COCD_SETTINGS PATH="$b/bin:$PATH" HOME="$b/home" XDG_RUNTIME_DIR="$b/xdg" STUB_TITLE=t \
   MUSE_START_WATCHDOG=10 MUSE_START_POLL=1 \
-  "$here/opencode-run" t "$b/work" "$b/brief.txt" 3 2>"$b/stderr.txt"
+  "$root/prog/opencode-run" t "$b/work" "$b/brief.txt" 3 2>"$b/stderr.txt"
 rc=$?
 elapsed=$(( $(date +%s) - t0 ))
 log="$b/home/.local/state/opencode-run/opencode-t.log"
@@ -124,7 +129,7 @@ chmod +x "$c/bin/opencode"
 t0=$(date +%s)
 env -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u OPENCODE_RUN_LOG_DIR -u COCD_SETTINGS PATH="$c/bin:$PATH" HOME="$c/home" XDG_RUNTIME_DIR="$c/xdg" STUB_TITLE=t \
   MUSE_START_WATCHDOG=10 MUSE_START_POLL=1 \
-  "$here/opencode-run" t "$c/work" "$c/brief.txt" 3 2>"$c/stderr.txt"
+  "$root/prog/opencode-run" t "$c/work" "$c/brief.txt" 3 2>"$c/stderr.txt"
 rc=$?
 elapsed=$(( $(date +%s) - t0 ))
 log="$c/home/.local/state/opencode-run/opencode-t.log"
