@@ -49,6 +49,13 @@ MODELS = {
     "opus": "claude-opus-5-5",
 }
 KEY_SOURCE = "ANTHROPIC_API_KEY"
+SCRUB_ENV = (
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_PROMPT_CACHE_TTL",
+    "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL",
+)
 
 
 def fail(msg: str, code: int = 2) -> "None":
@@ -56,11 +63,11 @@ def fail(msg: str, code: int = 2) -> "None":
     sys.exit(code)
 
 
-def read_key(org: str) -> str:
+def read_key(org: str, explicit_org: bool = False) -> str:
     """The key: CREDITRUN_KEY or CREDITRUN_KEY_COMMAND, else the key_command of `org`."""
     direct = os.environ.pop("CREDITRUN_KEY", "")
     command = os.environ.pop("CREDITRUN_KEY_COMMAND", "")
-    if org not in ORGS and (ORGS or org != "default"):
+    if org not in ORGS and (explicit_org or (not (direct or command) and (ORGS or org != "default"))):
         fail(f"unknown --org '{org}' (known: {', '.join(ORGS) or 'default'}; settings file {SETTINGS})")
     if not (direct or command):  # a key given in the environment wins over the row
         command = ORGS.get(org, {}).get("key_command", "")
@@ -135,6 +142,8 @@ def jsonable(msg) -> dict:
 
 
 async def run(args, prompt: str, key: str) -> int:
+    for var in SCRUB_ENV:
+        os.environ.pop(var, None)
     model_id = MODELS[args.model]
     options = ClaudeAgentOptions(
         model=model_id,
@@ -149,6 +158,7 @@ async def run(args, prompt: str, key: str) -> int:
     STATE.mkdir(parents=True, exist_ok=True)
     log_path = STATE / f"{args.name}.jsonl"
     result: ResultMessage | None = None
+    saw_init = False
     error = None
     gen = query(prompt=prompt, options=options)
     try:
@@ -163,7 +173,13 @@ async def run(args, prompt: str, key: str) -> int:
                         raise RuntimeError(
                             f"init reports apiKeySource={source!r}, expected {KEY_SOURCE!r}; refusing to bill anything else"
                         )
+                    saw_init = True
                     print(f"creditrun: {args.name} key_source={source}", file=sys.stderr)
+                elif not saw_init and not isinstance(msg, SystemMessage):
+                    # Other system messages (hooks) may come before init; nothing is billed by them.
+                    raise RuntimeError(
+                        f"expected init message with apiKeySource={KEY_SOURCE!r} first, got {type(msg).__name__}; refusing to continue"
+                    )
                 elif isinstance(msg, ResultMessage):
                     result = msg
     except Exception as e:  # noqa: BLE001 - report every failure as one line
@@ -171,9 +187,10 @@ async def run(args, prompt: str, key: str) -> int:
     finally:
         await gen.aclose()
 
-    cost = result.total_cost_usd if result and result.total_cost_usd is not None else 0.0
-    overshoot = args.max_usd is not None and cost > args.max_usd
-    ok = error is None and result is not None and not result.is_error and not overshoot
+    cost = result.total_cost_usd if result is not None else None
+    overshoot = args.max_usd is not None and cost is not None and cost > args.max_usd
+    cost_unknown = args.max_usd is not None and cost is None
+    ok = error is None and saw_init and result is not None and not result.is_error and not overshoot and not cost_unknown
     if result is not None and result.result:
         print(result.result.replace(key, "[redacted]"))
     if error:
@@ -185,11 +202,14 @@ async def run(args, prompt: str, key: str) -> int:
         print(f"creditrun: error: {detail.replace(key, '[redacted]')}", file=sys.stderr)
     if overshoot:
         print(f"creditrun: error: cost estimate {cost:.4f} USD is over the cap of {args.max_usd} USD", file=sys.stderr)
+    elif cost_unknown and result is not None and error is None:
+        print(f"creditrun: error: cost estimate is unknown; cannot verify cap of {args.max_usd} USD", file=sys.stderr)
     turns = result.num_turns if result else 0
     if result is not None:
         print(cache_line(args.name, cache_summary(result.model_usage, result.usage), args.cache_ttl), file=sys.stderr)
+    cost_str = f"{cost:.4f}" if cost is not None else "unknown"
     print(
-        f"creditrun: {args.name} model={model_id} cost_usd={cost:.4f} turns={turns} exit={'ok' if ok else 'error'}",
+        f"creditrun: {args.name} model={model_id} cost_usd={cost_str} turns={turns} exit={'ok' if ok else 'error'}",
         file=sys.stderr,
     )
     return 0 if ok else 1
@@ -204,7 +224,7 @@ def main() -> int:
     p.add_argument("--cwd", default=os.environ.get("CREDITRUN_CWD") or CONF.get("cwd", "."),
                    help="working directory (default: CREDITRUN_CWD, else the settings file, else the current one)")
     p.add_argument("--name", help="run name (default: brief file stem + timestamp)")
-    p.add_argument("--org", default=DEFAULT_ORG, help="row of the settings file (default: its default_org)")
+    p.add_argument("--org", default=None, help="row of the settings file (default: its default_org)")
     p.add_argument("--max-usd", type=float, help="stop the run when its cost estimate passes this")
     p.add_argument("--cache-ttl", choices=["5m", "1h"], default=os.environ.get("CREDITRUN_CACHE_TTL", "5m"),
                    help="prompt-cache lifetime: 5m (default, cheaper writes) or 1h (survives waits of 5 to 60 minutes "
@@ -230,7 +250,9 @@ def main() -> int:
     if not re.fullmatch(r"[A-Za-z0-9._-]+", args.name):
         fail("--name may only contain letters, digits, '.', '_' and '-'")
 
-    key = read_key(args.org)
+    explicit_org = args.org is not None
+    args.org = args.org if explicit_org else DEFAULT_ORG
+    key = read_key(args.org, explicit_org=explicit_org)
     return asyncio.run(run(args, prompt, key))
 
 

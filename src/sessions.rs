@@ -172,6 +172,9 @@ fn validate(cards: &[HarnessCard], last_state: Option<SessionState>, s: &Session
     if s.id.trim().is_empty() {
         bail!("session id must not be empty");
     }
+    if s.id.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("session id must not contain whitespace or control characters");
+    }
     let Some(card) = find_card(cards, &s.harness) else {
         bail!("unknown harness {:?}", s.harness);
     };
@@ -193,15 +196,23 @@ fn validate(cards: &[HarnessCard], last_state: Option<SessionState>, s: &Session
     if let Some(note) = &s.note {
         validate_note(note).with_context(|| format!("session {:?}", s.id))?;
     }
-    if let Some(prev) = last_state
-        && !prev.can_transition_to(s.state)
-    {
-        bail!(
-            "illegal transition {} -> {} for session {:?}",
-            prev.as_str(),
-            s.state.as_str(),
-            s.id
-        );
+    match last_state {
+        None if s.state != SessionState::Declared => {
+            bail!(
+                "new session {:?} must start in state declared, not {}",
+                s.id,
+                s.state.as_str()
+            );
+        }
+        Some(prev) if !prev.can_transition_to(s.state) => {
+            bail!(
+                "illegal transition {} -> {} for session {:?}",
+                prev.as_str(),
+                s.state.as_str(),
+                s.id
+            );
+        }
+        _ => {}
     }
     Ok(())
 }

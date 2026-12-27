@@ -222,14 +222,12 @@ pub fn extract_reset_hint_from_text(text: &str) -> (Option<u64>, Option<u64>) {
                 && n > 0
             {
                 let rest = after[digits.len()..].trim_start();
-                let secs = if rest.starts_with("ms") {
-                    n.div_ceil(1000)
-                } else if rest.starts_with('h') {
-                    n.saturating_mul(3600)
-                } else if rest.starts_with('m') {
-                    n.saturating_mul(60)
-                } else {
-                    n
+                let unit_len = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
+                let secs = match &rest[..unit_len] {
+                    "ms" | "msec" | "msecs" | "millisecond" | "milliseconds" => n.div_ceil(1000),
+                    "h" | "hr" | "hrs" | "hour" | "hours" => n.saturating_mul(3600),
+                    "m" | "min" | "mins" | "minute" | "minutes" => n.saturating_mul(60),
+                    _ => n,
                 };
                 retry_after = Some(secs);
                 break;
@@ -515,10 +513,13 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
                 .unwrap_or_default()
                 .to_owned();
             let usage = v.get("usage").cloned().unwrap_or(Value::Null);
-            let is_error = v.get("is_error").and_then(Value::as_bool) == Some(true);
+            let subtype = v.get("subtype").and_then(Value::as_str);
+            let is_error = v.get("is_error").and_then(Value::as_bool) == Some(true)
+                || subtype.is_some_and(|s| s.starts_with("error_"));
             let (mut reset_at_epoch, mut retry_after_secs) = extract_reset_hint_from_value(&v);
             let error = if is_error {
                 let kind = extract_error_kind(&v)
+                    .or_else(|| subtype.and_then(classify_text_kind))
                     .or_else(|| classify_text_kind(&result))
                     .unwrap_or(ErrorKind::HarnessError);
                 if reset_at_epoch.is_none() || retry_after_secs.is_none() {
@@ -577,13 +578,30 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
                 .unwrap_or_default()
                 .to_owned();
             let usage = v.get("usage").cloned().unwrap_or(Value::Null);
-            let status = v.get("status").and_then(Value::as_str).unwrap_or("SUCCESS");
             let (mut reset_at_epoch, mut retry_after_secs) = extract_reset_hint_from_value(&v);
-            let error = if status != "SUCCESS" {
-                let kind = extract_error_kind(&v)
-                    .or_else(|| classify_text_kind(status))
-                    .or_else(|| classify_text_kind(&response))
-                    .unwrap_or(ErrorKind::HarnessError);
+            let status_error = match v.get("status") {
+                None => None,
+                Some(Value::String(s)) if s == "SUCCESS" => None,
+                Some(Value::String(s)) => Some(
+                    extract_error_kind(&v)
+                        .or_else(|| classify_text_kind(s))
+                        .or_else(|| classify_text_kind(&response))
+                        .unwrap_or(ErrorKind::HarnessError),
+                ),
+                Some(Value::Number(n)) => Some(
+                    extract_error_kind(&v)
+                        .or_else(|| n.as_u64().and_then(classify_http_code))
+                        .or_else(|| classify_text_kind(&response))
+                        .unwrap_or(ErrorKind::HarnessError),
+                ),
+                Some(other) => Some(
+                    extract_error_kind(&v)
+                        .or_else(|| classify_error_value(other))
+                        .or_else(|| classify_text_kind(&response))
+                        .unwrap_or(ErrorKind::HarnessError),
+                ),
+            };
+            let error = if let Some(kind) = status_error {
                 if reset_at_epoch.is_none() || retry_after_secs.is_none() {
                     let (r_ep, r_secs) = extract_reset_hint_from_text(&response);
                     if reset_at_epoch.is_none() {
@@ -613,14 +631,22 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
             // `opencode run --format json` emits JSON event lines. Read usage/cost from
             // top-level `usage` or `part.tokens` / `part.cost` on `step_finish` events
             // (never derived); plain text stays text.
+            if stdout.trim().is_empty() {
+                return Parsed {
+                    response: stdout.to_owned(),
+                    error: Some(ErrorInfo::unparsable(stdout.len())),
+                    ..Parsed::default()
+                };
+            }
             let mut tokens_in: Option<u64> = None;
             let mut tokens_out: Option<u64> = None;
             let mut tokens_cached: Option<u64> = None;
             let mut cost: Option<f64> = None;
-            let mut error = None;
+            let mut error: Option<ErrorInfo> = None;
             let mut reset_at_epoch: Option<u64> = None;
             let mut retry_after_secs: Option<u64> = None;
             let mut saw_json = false;
+            let mut saw_bad_json = false;
             let mut session_id: Option<String> = None;
             let add_opt = |acc: &mut Option<u64>, val: Option<u64>| {
                 if let Some(n) = val {
@@ -628,7 +654,14 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
                 }
             };
             for line in stdout.lines() {
-                let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+                    if trimmed.starts_with('{') {
+                        saw_bad_json = true;
+                    }
                     continue;
                 };
                 saw_json = true;
@@ -638,8 +671,8 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
                         .and_then(Value::as_str)
                         .and_then(identifier);
                 }
-                if error.is_none()
-                    && let Some(kind) = extract_error_kind(&v)
+                if let Some(kind) = extract_error_kind(&v)
+                    && error.is_none_or(|e| !e.kind.is_specific() && kind.is_specific())
                 {
                     error = Some(ErrorInfo::new(kind));
                 }
@@ -652,40 +685,35 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
                         retry_after_secs = r_secs;
                     }
                 }
-                if let Some(usage) = v.get("usage") {
-                    if tokens_in.is_none() {
-                        tokens_in = num(usage, "input_tokens");
+                if let Some(toks) = v.get("part").and_then(|p| p.get("tokens")) {
+                    add_opt(&mut tokens_in, num(toks, "input"));
+                    add_opt(&mut tokens_out, num(toks, "output"));
+                    if let Some(cache) = toks.get("cache") {
+                        let cached = sum(&[num(cache, "read"), num(cache, "write")]);
+                        add_opt(&mut tokens_cached, cached);
                     }
-                    if tokens_out.is_none() {
-                        tokens_out = num(usage, "output_tokens");
-                    }
-                    if tokens_cached.is_none() {
-                        tokens_cached = num(usage, "cache_read_tokens")
-                            .or_else(|| num(usage, "cache_read_input_tokens"));
-                    }
+                } else if let Some(usage) = v.get("usage") {
+                    add_opt(&mut tokens_in, num(usage, "input_tokens"));
+                    add_opt(&mut tokens_out, num(usage, "output_tokens"));
+                    add_opt(
+                        &mut tokens_cached,
+                        num(usage, "cache_read_tokens")
+                            .or_else(|| num(usage, "cache_read_input_tokens")),
+                    );
                 }
-                if let Some(part) = v.get("part") {
-                    if let Some(toks) = part.get("tokens") {
-                        add_opt(&mut tokens_in, num(toks, "input"));
-                        add_opt(&mut tokens_out, num(toks, "output"));
-                        if let Some(cache) = toks.get("cache") {
-                            let cached = sum(&[num(cache, "read"), num(cache, "write")]);
-                            add_opt(&mut tokens_cached, cached);
-                        }
-                    }
-                    if let Some(c) = cost_of(part) {
-                        cost = Some(cost.unwrap_or(0.0) + c);
-                    }
-                }
-                if cost.is_none() {
-                    cost = cost_of(&v);
+                let event_cost = v.get("part").and_then(cost_of).or_else(|| cost_of(&v));
+                if let Some(c) = event_cost {
+                    cost = Some(cost.unwrap_or(0.0) + c);
                 }
             }
-            if !saw_json {
+            if !saw_json && !saw_bad_json {
                 return Parsed {
                     response: stdout.to_owned(),
                     ..Parsed::default()
                 };
+            }
+            if error.is_none() && saw_bad_json {
+                error = Some(ErrorInfo::unparsable(stdout.len()));
             }
             Parsed {
                 response: stdout.to_owned(),
@@ -869,5 +897,110 @@ mod tests {
         assert_eq!(p3.error, Some(ErrorInfo::new(ErrorKind::QuotaExceeded)));
         assert_eq!(p3.reset_at_epoch, None);
         assert_eq!(p3.retry_after_secs, None);
+    }
+
+    #[test]
+    fn opencode_json_rejects_empty_and_truncated_json() {
+        let p_empty = parse(Output::OpencodeJson, "");
+        assert_eq!(p_empty.error, Some(ErrorInfo::unparsable(0)));
+
+        let ws = "  \n";
+        let p_ws = parse(Output::OpencodeJson, ws);
+        assert_eq!(p_ws.error, Some(ErrorInfo::unparsable(ws.len())));
+
+        let truncated = "{\"type\":\"step_start\"}\n{\"type\":\"error\",\"error\":";
+        let p_trunc = parse(Output::OpencodeJson, truncated);
+        assert_eq!(p_trunc.error, Some(ErrorInfo::unparsable(truncated.len())));
+
+        let plain = parse(Output::OpencodeJson, "plain answer");
+        assert_eq!(plain.response, "plain answer");
+        assert_eq!(plain.error, None);
+    }
+
+    #[test]
+    fn opencode_json_prefers_specific_error_over_earlier_generic() {
+        let events = "{\"error\":\"oops\"}\n{\"error\":{\"code\":429}}\n";
+        let p = parse(Output::OpencodeJson, events);
+        assert_eq!(p.error, Some(ErrorInfo::new(ErrorKind::RateLimit)));
+    }
+
+    #[test]
+    fn opencode_json_sums_usage_and_avoids_double_counting() {
+        let two = concat!(
+            r#"{"usage":{"input_tokens":10,"output_tokens":5,"cache_read_tokens":2},"cost":0.01}"#,
+            "\n",
+            r#"{"usage":{"input_tokens":20,"output_tokens":7,"cache_read_input_tokens":3},"cost":0.02}"#,
+            "\n",
+        );
+        let p = parse(Output::OpencodeJson, two);
+        assert_eq!(
+            (p.tokens_in, p.tokens_out, p.tokens_cached),
+            (Some(30), Some(12), Some(5))
+        );
+        assert!((p.cost.unwrap() - 0.03).abs() < 1e-9, "{p:?}");
+
+        let both = r#"{"usage":{"input_tokens":100,"output_tokens":10},"cost":0.05,"part":{"cost":0.05,"tokens":{"input":100,"output":10}}}"#;
+        let p2 = parse(Output::OpencodeJson, both);
+        assert_eq!((p2.tokens_in, p2.tokens_out), (Some(100), Some(10)));
+        assert!((p2.cost.unwrap() - 0.05).abs() < 1e-9, "{p2:?}");
+    }
+
+    #[test]
+    fn agy_json_non_string_status_is_error() {
+        assert_eq!(
+            parse(Output::AgyJson, r#"{"status":500}"#).error,
+            Some(ErrorInfo::new(ErrorKind::HarnessError))
+        );
+        assert_eq!(
+            parse(Output::AgyJson, r#"{"status":429}"#).error,
+            Some(ErrorInfo::new(ErrorKind::RateLimit))
+        );
+        assert_eq!(
+            parse(Output::AgyJson, r#"{"status":false}"#).error,
+            Some(ErrorInfo::new(ErrorKind::HarnessError))
+        );
+        assert_eq!(
+            parse(Output::AgyJson, r#"{"status":null}"#).error,
+            Some(ErrorInfo::new(ErrorKind::HarnessError))
+        );
+    }
+
+    #[test]
+    fn claude_json_error_subtype_is_error_even_when_is_error_false() {
+        let j = r#"{"type":"result","subtype":"error_max_turns","is_error":false,"usage":{"input_tokens":10}}"#;
+        assert_eq!(
+            parse(Output::ClaudeJson, j).error,
+            Some(ErrorInfo::new(ErrorKind::HarnessError))
+        );
+        let ok = r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#;
+        assert_eq!(parse(Output::ClaudeJson, ok).error, None);
+    }
+
+    #[test]
+    fn extract_reset_hint_parses_milliseconds_and_explicit_units() {
+        assert_eq!(
+            extract_reset_hint_from_text("rate limit exceeded; retry after 500 milliseconds"),
+            (None, Some(1))
+        );
+        assert_eq!(
+            extract_reset_hint_from_text("retry after 1500 millisecond"),
+            (None, Some(2))
+        );
+        assert_eq!(
+            extract_reset_hint_from_text("retry after 250ms"),
+            (None, Some(1))
+        );
+        assert_eq!(
+            extract_reset_hint_from_text("retry after 3 minutes"),
+            (None, Some(180))
+        );
+        assert_eq!(
+            extract_reset_hint_from_text("retry after 2 hours"),
+            (None, Some(7200))
+        );
+        assert_eq!(
+            extract_reset_hint_from_text("retry after 10 more"),
+            (None, Some(10))
+        );
     }
 }

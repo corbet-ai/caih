@@ -267,3 +267,29 @@ fn another_major_schema_and_a_value_not_understood_are_refused_by_name() {
     assert!(caih::read_card(dir.path(), "../claude").is_err());
     assert!(caih::read_card(dir.path(), "nobody").is_err());
 }
+
+#[test]
+fn crate_package_excludes_all_helper_folders() {
+    let manifest =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+            .expect("read Cargo.toml");
+    let value: toml::Value = toml::from_str(&manifest).expect("parse Cargo.toml");
+    let exclude: Vec<&str> = value["package"]["exclude"]
+        .as_array()
+        .expect("package.exclude array")
+        .iter()
+        .map(|v| v.as_str().expect("string entry"))
+        .collect();
+    for dir in [
+        "/cage",
+        "/cant",
+        "/ccdx",
+        "/cgmn",
+        "/cgrk",
+        "/clcd",
+        "/cocd",
+        "/sessions",
+    ] {
+        assert!(exclude.contains(&dir), "missing {dir} in {exclude:?}");
+    }
+}

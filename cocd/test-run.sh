@@ -11,13 +11,26 @@ cat > "$root/bin/opencode" <<'STUB'
 #!/usr/bin/env bash
 if [ "$1" = session ]; then
   [ -n "${STUB_LIST_HANGS:-}" ] && exec sleep 30
+  if [ -n "${STUB_LIST_FAIL_ONCE:-}" ] && [ ! -f "$STUB/list-failed" ]; then
+    : > "$STUB/list-failed"
+    exit 1
+  fi
   printf '[{"id":"ses_1","title":"opencode-t","directory":"%s","updated":%s}]\n' "$PWD" "$(command date +%s%3N)"
   exit 0
 fi
 printf '%s\n' "$@" > "$STUB/run-args"
 echo x >> "$STUB/runs"
-if [ "$(wc -l < "$STUB/runs")" = 1 ]; then
+run_no=$(wc -l < "$STUB/runs")
+if [ -n "${STUB_HOLD_ON_RUN:-}" ] && [ "$run_no" = "$STUB_HOLD_ON_RUN" ]; then
+  echo "$$" > "$STUB/held-pid"
+  : > "$STUB/held-ready"
+  exec sleep 30
+fi
+if [ "$run_no" = 1 ]; then
   [ -n "${STUB_FIRST:-}" ] && echo "$STUB_FIRST"
+  exit "${STUB_RC:-0}"
+fi
+if [ -n "${STUB_HOLD_ON_RUN:-}" ]; then
   exit "${STUB_RC:-0}"
 fi
 echo fine
@@ -29,7 +42,7 @@ exec "$REAL_TIMEOUT" "$@"
 STUB
 cat > "$root/bin/sleep" <<'STUB'
 #!/usr/bin/env bash
-case $1 in 60|120) exit 0 ;; esac
+case $1 in 60|120|180) exit 0 ;; esac
 exec "$REAL_SLEEP" "$@"
 STUB
 # With STUB_CLOCK every "date +%s" is four hours after the one before.
@@ -74,4 +87,45 @@ check missing-brief test "$rc:$runs" = 2:0
 started=$(command date +%s)
 go brief.txt STUB_LIST_HANGS=1
 check hung-list-is-bounded test $(( $(command date +%s) - started )) -lt 20
+
+# Row 8: fd 9 holding the Qwen lock must not be inherited by the background opencode child.
+run_qwen_kill() {
+  local sig=$1
+  rm -f "$root/runs" "$root/run-args" "$root/timeout-args" "$root/clock" "$root/held-pid" "$root/held-ready" "$root/opencode-run-qwen.lock"
+  rm -rf "$root/log"
+  ( cd "$root" && exec env PATH="$root/bin:$PATH" HOME="$root/home" XDG_RUNTIME_DIR="$root" COCD_SETTINGS=/dev/null \
+      OPENCODE_RUN_LOG_DIR="$root/log" STUB="$root" REAL_TIMEOUT="$REAL_TIMEOUT" REAL_SLEEP="$REAL_SLEEP" REAL_DATE="$REAL_DATE" \
+      MUSE_START_POLL=1 MUSE_START_WATCHDOG=2 QWEN_FALLBACK=1 STUB_RC=1 STUB_HOLD_ON_RUN=4 \
+      "$here/opencode-run" t work brief.txt 5 >"$root/out" 2>&1 ) &
+  runner_pid=$!
+  for _ in $(seq 1 50); do
+    [ -f "$root/held-ready" ] && break
+    "$REAL_SLEEP" 0.1
+  done
+  held_pid=$(cat "$root/held-pid" 2>/dev/null || echo "")
+  kill "-$sig" "$runner_pid" 2>/dev/null || true
+  wait "$runner_pid" 2>/dev/null || true
+  "$REAL_SLEEP" 0.2
+}
+
+run_qwen_kill KILL
+lock_free_kill=0
+[ -n "$held_pid" ] && flock -n "$root/opencode-run-qwen.lock" true && lock_free_kill=1
+check qwen-lock-released-on-sigkill test "$lock_free_kill" = 1
+[ -n "$held_pid" ] && kill -9 "$held_pid" 2>/dev/null || true
+
+run_qwen_kill TERM
+lock_free_term=0
+child_gone=0
+[ -n "$held_pid" ] && flock -n "$root/opencode-run-qwen.lock" true && lock_free_term=1
+[ -n "$held_pid" ] && ! kill -0 "$held_pid" 2>/dev/null && child_gone=1
+check qwen-term-stops-child test "$lock_free_term:$child_gone" = 1:1
+[ -n "$held_pid" ] && kill -9 "$held_pid" 2>/dev/null || true
+
+# Row 9b: a local session lookup failure must not trip the free-tier cooldown or switch to paid.
+rm -f "$root/list-failed" "$root/opencode-run-free-cooldown"
+go brief.txt MUSE_FREE_MODEL=free/model MUSE_MODEL=paid/model STUB_LIST_FAIL_ONCE=1
+check session-lookup-failure-does-not-trip-free-cooldown bash -c '
+  [ "$1" = 0 ] && [ ! -e "$2" ] && grep -qx "free/model" "$3"
+' _ "$rc" "$root/opencode-run-free-cooldown" "$root/run-args"
 exit $fails

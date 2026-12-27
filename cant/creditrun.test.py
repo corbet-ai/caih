@@ -140,6 +140,74 @@ class Run(unittest.TestCase):
     def test_cost_at_the_cap_is_ok(self):
         self.assertEqual(run_with(FakeResult(cost=0.5), max_usd=0.5)[0], 0)
 
+    def test_missing_init_message_is_refused(self):
+        async def no_init(prompt, options):
+            yield FakeResult(cost=0.1)
+
+        args = SimpleNamespace(model="haiku", cwd=Path("."), org="default", cache_ttl="5m", max_usd=None, name="t")
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(
+                cr, query=no_init, SystemMessage=FakeSystem, ResultMessage=FakeResult, STATE=Path(tmp), ORGS={}), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = asyncio.run(cr.run(args, "p", KEY))
+        self.assertEqual(code, 1)
+        self.assertIn("exit=error", err.getvalue())
+        self.assertIn("init", err.getvalue())
+
+        class OtherSystem:
+            subtype = "other"
+            data = {}
+
+        async def non_init_first(prompt, options):
+            yield OtherSystem()
+            yield FakeResult(cost=0.1)
+
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(
+                cr, query=non_init_first, SystemMessage=FakeSystem, ResultMessage=FakeResult, STATE=Path(tmp), ORGS={}), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = asyncio.run(cr.run(args, "p", KEY))
+        self.assertEqual(code, 1)
+        self.assertIn("exit=error", err.getvalue())
+
+    def test_inherited_anthropic_and_ttl_env_is_cleared(self):
+        captured = {}
+
+        async def capture_query(prompt, options):
+            captured.update({**os.environ, **options.env})
+            yield FakeSystem()
+            yield FakeResult(cost=0.1)
+
+        poison = {
+            "ANTHROPIC_BASE_URL": "https://other.example",
+            "ANTHROPIC_AUTH_TOKEN": "tok",
+            "ANTHROPIC_CUSTOM_HEADERS": "x: y",
+            "CLAUDE_CODE_PROMPT_CACHE_TTL": "1h",
+            "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL": "1h",
+        }
+        args = SimpleNamespace(model="haiku", cwd=Path("."), org="default", cache_ttl="5m", max_usd=None, name="t")
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, poison), mock.patch.multiple(
+                cr, query=capture_query, SystemMessage=FakeSystem, ResultMessage=FakeResult, STATE=Path(tmp), ORGS={}), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = asyncio.run(cr.run(args, "p", KEY))
+        self.assertEqual(code, 0)
+        for name in poison:
+            self.assertNotIn(name, captured)
+        self.assertEqual(captured["ANTHROPIC_API_KEY"], KEY)
+
+    def test_unknown_cost_fails_spending_cap(self):
+        code, _, err = run_with(FakeResult(cost=None), max_usd=0.5)
+        self.assertEqual(code, 1)
+        self.assertIn("cost_usd=unknown", err)
+        self.assertIn("exit=error", err)
+
+    def test_unknown_cost_without_cap_reports_unknown(self):
+        code, _, err = run_with(FakeResult(cost=None), max_usd=None)
+        self.assertEqual(code, 0)
+        self.assertIn("cost_usd=unknown", err)
+        self.assertNotIn("cost_usd=0.0000", err)
+
 
 class MaxUsd(unittest.TestCase):
     def test_only_finite_numbers_above_zero(self):
@@ -169,6 +237,24 @@ class ReadKey(unittest.TestCase):
 
     def test_environment_command_wins(self):
         self.assertEqual(self.key({"CREDITRUN_KEY_COMMAND": "echo from-env-command"}), "from-env-command")
+
+    def test_environment_key_works_when_orgs_has_no_default(self):
+        with mock.patch.object(cr, "ORGS", self.ROW), mock.patch.dict(os.environ, {"CREDITRUN_KEY": "from-env"}):
+            os.environ.pop("CREDITRUN_KEY_COMMAND", None)
+            self.assertEqual(cr.read_key("default"), "from-env")
+        with mock.patch.object(cr, "ORGS", self.ROW), mock.patch.dict(
+                os.environ, {"CREDITRUN_KEY_COMMAND": "echo from-env-cmd"}):
+            os.environ.pop("CREDITRUN_KEY", None)
+            self.assertEqual(cr.read_key("default"), "from-env-cmd")
+
+    def test_explicit_unknown_org_is_still_refused(self):
+        err = io.StringIO()
+        with mock.patch.object(cr, "ORGS", self.ROW), mock.patch.dict(os.environ, {"CREDITRUN_KEY": "from-env"}), \
+                redirect_stderr(err):
+            os.environ.pop("CREDITRUN_KEY_COMMAND", None)
+            with self.assertRaises(SystemExit) as stop:
+                cr.read_key("typo", explicit_org=True)
+        self.assertEqual(stop.exception.code, 2)
 
 
 class SettingsFile(unittest.TestCase):

@@ -55,16 +55,19 @@ for f in sorted(glob.glob(f"{home}/.local/state/creditrun/*.jsonl")):
     if mt != DAY:
         continue
     name = os.path.basename(f)[:-6]
-    msgs, result = [], None
+    cur_msgs, msgs, result = [], [], None
     for l in open(f, encoding="utf-8"):
         try:
             d = json.loads(l)
         except Exception:
             continue
-        if d["_type"] == "AssistantMessage" and d.get("usage"):
-            msgs.append(d)
-        elif d["_type"] == "ResultMessage":
-            result = d  # last one wins (a name can be reused)
+        if d.get("_type") == "SystemMessage" and d.get("subtype") == "init":
+            cur_msgs = []
+        elif d.get("_type") == "AssistantMessage" and d.get("usage"):
+            cur_msgs.append(d)
+        elif d.get("_type") == "ResultMessage":
+            msgs, result = cur_msgs, d  # last completed run wins (a name can be reused)
+            cur_msgs = []
     if not result or not msgs:
         continue
     sid = result.get("session_id")
@@ -87,7 +90,7 @@ for f in sorted(glob.glob(f"{home}/.local/state/creditrun/*.jsonl")):
     cost = 0.0
     comp = collections.Counter()  # USD by component
     mu = result.get("model_usage") or {}
-    model_main = max(mu, key=lambda m: mu[m].get("costUSD", 0)) if mu else msgs[0]["model"]
+    model_main = max(mu, key=lambda m: mu[m].get("costUSD") or 0) if mu else msgs[0]["model"]
     first_read = first_create = None
     for lin, ds in lineages.items():
         prev_total = None
@@ -96,8 +99,10 @@ for f in sorted(glob.glob(f"{home}/.local/state/creditrun/*.jsonl")):
         for i, d in enumerate(ds):
             u = d["usage"]
             cc = u.get("cache_creation") or {}
-            c5 = cc.get("ephemeral_5m_input_tokens", u.get("cache_creation_input_tokens", 0))
-            c1 = cc.get("ephemeral_1h_input_tokens", 0)
+            c5 = cc.get("ephemeral_5m_input_tokens", 0) or 0
+            c1 = cc.get("ephemeral_1h_input_tokens", 0) or 0
+            if c5 + c1 == 0:
+                c5 = u.get("cache_creation_input_tokens", 0) or 0
             rd = u.get("cache_read_input_tokens", 0)
             inp = u.get("input_tokens", 0)
             out = u.get("output_tokens", 0)
@@ -118,22 +123,27 @@ for f in sorted(glob.glob(f"{home}/.local/state/creditrun/*.jsonl")):
             prev_total, prev_t, prev_mid = total, t, d["message_id"]
     # authoritative totals (all models, sub-agents, background haiku calls) from the result message
     tot = collections.Counter(); comp = collections.Counter(); sdkcost = 0.0
+    bym = {}
     for m, u in mu.items():
         r = RATE.get(m, RATE["claude-sonnet-5-5"])
-        i_, w5, w1, rd_, o_ = u["inputTokens"], u.get("cacheCreationEphemeral5mInputTokens", 0), u.get("cacheCreationEphemeral1hInputTokens", 0), u["cacheReadInputTokens"], u["outputTokens"]
+        i_ = u.get("inputTokens", 0) or 0
+        w5 = u.get("cacheCreationEphemeral5mInputTokens", 0) or 0
+        w1 = u.get("cacheCreationEphemeral1hInputTokens", 0) or 0
+        rd_ = u.get("cacheReadInputTokens", 0) or 0
+        o_ = u.get("outputTokens", 0) or 0
         if w5 + w1 == 0:
-            w5 = u["cacheCreationInputTokens"]
+            w5 = u.get("cacheCreationInputTokens", 0) or 0
         tot["input"] += i_; tot["c5"] += w5; tot["c1"] += w1; tot["read"] += rd_; tot["out"] += o_
         comp["input"] += i_ * r[0] / 1e6; comp["write"] += (w5 * r[1] + w1 * r[2]) / 1e6; comp["read"] += rd_ * r[3] / 1e6; comp["out"] += o_ * r[4] / 1e6
-        sdkcost += u.get("costUSD", 0)
-    bym = {m: (u.get('cacheCreationEphemeral5mInputTokens', 0) or u['cacheCreationInputTokens'], u['cacheReadInputTokens'], u['inputTokens']) for m, u in mu.items()}
+        sdkcost += u.get("costUSD", 0) or 0
+        bym[m] = (w5, w1, rd_, i_)
     cwd = None
     allin = tot["input"] + tot["c5"] + tot["c1"] + tot["read"]
     rows.append(dict(bym=bym, 
         name=name, model=model_main.replace("claude-", ""), turns=result["num_turns"],
         api=sum(len(v) for v in lineages.values()), subs=sum(1 for k in lineages if k is not None),
         fresh=tot["input"], c5=tot["c5"], c1=tot["c1"], read=tot["read"], out=tot["out"],
-        share=tot["read"] / allin if allin else 0, sdk=result["total_cost_usd"], est=sum(comp.values()),
+        share=tot["read"] / allin if allin else 0, sdk=result.get("total_cost_usd"), est=sum(comp.values()),
         wshare=comp["write"] / max(sum(comp.values()), 1e-9), rshare=comp["read"] / max(sum(comp.values()), 1e-9),
         oshare=comp["out"] / max(sum(comp.values()), 1e-9), fr=first_read, fc=first_create,
         dur=result["duration_ms"] / 1000, ok=not result["is_error"], hastimes=bool(times), comp=dict(comp),
@@ -143,8 +153,9 @@ print(f"day {DAY} CET: {len(rows)} runs with a result")
 hdr = "name model turns api sub fresh c5m c1h read out read% sdk$ est$ write$% read$% out$% 1st_read 1st_create dur_s ok times"
 print(hdr)
 for r in rows:
+    sdk_s = f"{r['sdk']:.2f}" if r['sdk'] is not None else "unknown"
     print(f"{r['name'][:28]} {r['model']} {r['turns']} {r['api']} {r['subs']} {r['fresh']} {r['c5']} {r['c1']} {r['read']} {r['out']} "
-          f"{r['share']:.3f} {r['sdk']:.2f} {r['est']:.2f} {r['wshare']:.2f} {r['rshare']:.2f} {r['oshare']:.2f} {r['fr']} {r['fc']} {r['dur']:.0f} {int(r['ok'])} {int(r['hastimes'])}")
+          f"{r['share']:.3f} {sdk_s} {r['est']:.2f} {r['wshare']:.2f} {r['rshare']:.2f} {r['oshare']:.2f} {r['fr']} {r['fc']} {r['dur']:.0f} {int(r['ok'])} {int(r['hastimes'])}")
 
 
 def agg(rs, label):
@@ -152,15 +163,18 @@ def agg(rs, label):
         return
     S = lambda k: sum(r[k] for r in rs)
     allin = S("fresh") + S("c5") + S("c1") + S("read")
-    est = S("est"); sdk = S("sdk")
+    est = S("est")
+    sdks = [r["sdk"] for r in rs if r["sdk"] is not None]
+    sdk_total = f"${sum(sdks):.2f}" if len(sdks) == len(rs) else "unknown"
+    sdk_med = f"${statistics.median(sdks):.2f}" if len(sdks) == len(rs) else "unknown"
     comp = collections.Counter()
     for r in rs:
         comp.update(r["comp"])
     print(f"AGG {label}: runs={len(rs)} turns_med={statistics.median(r['turns'] for r in rs)} fresh={S('fresh')} c5m={S('c5')} c1h={S('c1')} "
-          f"read={S('read')} out={S('out')} read_share={S('read')/max(allin,1):.3f} sdk=${sdk:.2f} est=${est:.2f} "
+          f"read={S('read')} out={S('out')} read_share={S('read')/max(allin,1):.3f} sdk={sdk_total} est=${est:.2f} "
           f"$input={comp['input']:.2f} $write={comp['write']:.2f} ({comp['write']/max(est,1e-9):.0%}) $read={comp['read']:.2f} ({comp['read']/max(est,1e-9):.0%}) $out={comp['out']:.2f} ({comp['out']/max(est,1e-9):.0%})")
     fr = [r["fr"] for r in rs if r["fr"] is not None] or [0]; fc = [r["fc"] for r in rs if r["fc"] is not None] or [0]
-    print(f"    first turn: read median {statistics.median(fr)} create median {statistics.median(fc)}; per-run median: cost ${statistics.median(r['sdk'] for r in rs):.2f}")
+    print(f"    first turn: read median {statistics.median(fr)} create median {statistics.median(fc)}; per-run median: cost {sdk_med}")
 
 
 agg(rows, "all")
@@ -185,23 +199,24 @@ if "--turns" in sys.argv:
 
 # ---- scenario: one-hour TTL for the main conversation and sub-agents ----
 print("\nSCENARIO 1h TTL (all cache writes at the 1h price; re-writes after a gap <= 3600 s become reads)")
-W = collections.Counter(); L = collections.Counter(); L2 = collections.Counter()
+W5 = collections.Counter(); W1 = collections.Counter(); L = collections.Counter(); L2 = collections.Counter()
 for r in rows:
-    for m, (w, rd, i) in r["bym"].items():
-        W[m] += w
+    for m, (w5, w1, rd, i) in r["bym"].items():
+        W5[m] += w5
+        W1[m] += w1
 for (name, model, lost, gap, cause, sub, td) in misses:
     if cause == "ttl" and gap is not None and gap <= 3600:
         L[model] += lost
     elif cause == "ttl":
         L2[model] += lost
 tot_old = tot_new = 0.0
-for m in W:
+for m in set(W5) | set(W1):
     r = RATE.get(m, RATE["claude-sonnet-5-5"])
-    lost = min(L[m], W[m])
-    old = W[m] * r[1] / 1e6
-    new = (W[m] - lost) * r[2] / 1e6 + lost * r[3] / 1e6
+    lost = min(L[m], W5[m])
+    old = (W5[m] * r[1] + W1[m] * r[2]) / 1e6
+    new = (W5[m] - lost + W1[m]) * r[2] / 1e6 + lost * r[3] / 1e6
     tot_old += old; tot_new += new
-    print(f"  {m}: write_tokens={W[m]} ttl_rewritten={lost} (gap>3600: {L2[m]}) write_cost_now=${old:.2f} write+reads_with_1h=${new:.2f} saving=${old-new:.2f}")
+    print(f"  {m}: write_tokens={W5[m] + W1[m]} ttl_rewritten={lost} (gap>3600: {L2[m]}) write_cost_now=${old:.2f} write+reads_with_1h=${new:.2f} saving=${old-new:.2f}")
 print(f"  TOTAL now ${tot_old:.2f} -> 1h ${tot_new:.2f}; saving ${tot_old-tot_new:.2f} of est total ${sum(r['est'] for r in rows):.2f}")
 # gap histogram of all ttl events
 g = sorted(m[3] for m in misses if m[4] == "ttl" and m[3] is not None)
@@ -249,10 +264,10 @@ tot_orc = 0.0; tot_pol = 0.0; npay = 0; npol = 0
 for r in rows:
     pr = perrun.get(r["name"])
     s_ = 0.0
-    for m, (w, rd, i) in r["bym"].items():
+    for m, (w5, w1, rd, i) in r["bym"].items():
         rt = RATE.get(m, RATE["claude-sonnet-5-5"])
-        lost = min((pr or {}).get("lost_" + m, 0), w)
-        s_ += lost * (rt[1] - rt[3]) / 1e6 - (w - lost) * (rt[2] - rt[1]) / 1e6
+        lost = min((pr or {}).get("lost_" + m, 0), w5)
+        s_ += lost * (rt[1] - rt[3]) / 1e6 - (w5 - lost) * (rt[2] - rt[1]) / 1e6
     if s_ > 0:
         tot_orc += s_; npay += 1
     if pr and pr["n"] >= 2:
@@ -266,17 +281,20 @@ for r in rows:
     pr = perrun.get(r["name"])
     if pr and pr["n"] >= 2:
         s_ = 0.0
-        for m, (w, rd, i) in r["bym"].items():
-            rt = RATE.get(m, RATE["claude-sonnet-5-5"]); lost = min(pr.get("lost_" + m, 0), w)
-            s_ += lost * (rt[1] - rt[3]) / 1e6 - (w - lost) * (rt[2] - rt[1]) / 1e6
+        for m, (w5, w1, rd, i) in r["bym"].items():
+            rt = RATE.get(m, RATE["claude-sonnet-5-5"]); lost = min(pr.get("lost_" + m, 0), w5)
+            s_ += lost * (rt[1] - rt[3]) / 1e6 - (w5 - lost) * (rt[2] - rt[1]) / 1e6
         pol.append((r["name"], r["model"], r["sdk"], s_, pr["n"]))
 if pol:
     names = {p[0] for p in pol}
     others = [r["sdk"] for r in rows if r["name"] not in names]
-    other_mean = f"${statistics.mean(others):.2f}" if others else "n/a"
+    known_others = [c for c in others if c is not None]
+    other_mean = f"${statistics.mean(known_others):.2f}" if known_others else "n/a"
+    pol_costs = [p[2] for p in pol if p[2] is not None]
+    pol_mean = f"${statistics.mean(pol_costs):.2f}" if pol_costs else "unknown"
     shares = [p[3] / p[2] for p in pol if p[2]]  # a run with no cost has no share
     share = f"{statistics.mean(shares):.0%}" if shares else "n/a"
-    print(f"POLICY GROUP: {len(pol)} runs, mean cost ${statistics.mean(p[2] for p in pol):.2f}, mean saving ${statistics.mean(p[3] for p in pol):.2f} ({share} of their cost), median saving ${statistics.median(p[3] for p in pol):.2f}; others: {len(others)} runs mean cost {other_mean}")
+    print(f"POLICY GROUP: {len(pol)} runs, mean cost {pol_mean}, mean saving ${statistics.mean(p[3] for p in pol):.2f} ({share} of their cost), median saving ${statistics.median(p[3] for p in pol):.2f}; others: {len(others)} runs mean cost {other_mean}")
 # chunked waits: each expiry replaced by k = ceil(gap/270)-1 extra warm turns that read the previous context
 sv = 0.0; ex = 0.0
 for (name, model, lost, gap, cause, sub, td) in misses:
@@ -284,4 +302,4 @@ for (name, model, lost, gap, cause, sub, td) in misses:
         rt = RATE.get(model, RATE["claude-sonnet-5-5"]); k = -(-int(gap) // 270) - 1
         sv += lost * (rt[1] - rt[3]) / 1e6; ex += k * (lost * rt[3] / 1e6 + 200 * rt[4] / 1e6)
 print(f"CHUNKED WAITS (<=270 s per tool call): avoided rewrite cost ${sv:.2f}, extra warm turns ${ex:.2f}, net ${sv-ex:.2f}/day")
-print("by model medians: ", {m: statistics.median(r['sdk'] for r in rows if r['model'] == m) for m in {r['model'] for r in rows} if m != '<synthetic>'})
+print("by model medians: ", {m: (statistics.median(cs) if (cs := [r['sdk'] for r in rows if r['model'] == m and r['sdk'] is not None]) else "unknown") for m in {r['model'] for r in rows} if m != '<synthetic>'})

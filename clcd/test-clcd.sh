@@ -32,4 +32,49 @@ go() { env -i PATH="$root/bin:$PATH" HOME="$root/home" STUB="$root" CLAUDE_GO_KE
 check usage-is-what-is-left test "$(go http://x.invalid/ok/usage)" = "$(printf 'OpenCode Go\t5 hour\t75%%\t2030-01-01T00:00:00.000Z\nOpenCode Go\tweekly\t0%%\t')"
 check usage-without-a-reply test "$(go http://x.invalid/nothing; echo $?)" = 1
 check usage-keeps-the-key bash -c '! grep -q go-made-up "$1" && grep -q go-made-up "$2"' _ "$root/args" "$root/config"
+
+# Fake claude stub for launch tests.
+printf '#!/usr/bin/env bash\nexit 0\n' > "$root/bin/claude"
+chmod +x "$root/bin/claude"
+
+# Name traversal via --name and CLAUDE_GO_NAME must not touch $HOME/.claude/settings.json.
+mkdir -p "$root/home/.claude"
+printf '{"untouched":true}' > "$root/home/.claude/settings.json"
+env -i PATH="$root/bin:$PATH" HOME="$root/home" CLAUDE_GO_KEY=go-made-up \
+  "$here/claude-go" --name ../../../.claude -- -p hi >/dev/null 2>&1
+rc_flag=$?
+check name-traversal-flag bash -c '[ "$1" = 2 ] && [ "$(cat "$2")" = '\''{"untouched":true}'\'' ]' _ "$rc_flag" "$root/home/.claude/settings.json"
+env -i PATH="$root/bin:$PATH" HOME="$root/home" CLAUDE_GO_KEY=go-made-up \
+  CLAUDE_GO_NAME=../../../.claude "$here/claude-go" -- -p hi >/dev/null 2>&1
+rc_env=$?
+check name-traversal-env bash -c '[ "$1" = 2 ] && [ "$(cat "$2")" = '\''{"untouched":true}'\'' ]' _ "$rc_env" "$root/home/.claude/settings.json"
+
+# Concurrent launches sharing the default worker name must not collide on settings.json.new.
+mkdir -p "$root/race-bin" "$root/race-seen" "$root/race-home"
+REAL_JQ=$(command -v jq)
+cat > "$root/race-bin/jq" <<'STUB'
+#!/usr/bin/env bash
+: > "$RACE_SEEN/$$"
+for _ in $(seq 1 100); do
+  count=$(find "$RACE_SEEN" -mindepth 1 -maxdepth 1 | wc -l)
+  [ "$count" -ge 2 ] && break
+  sleep 0.02
+done
+exec "$REAL_JQ" "$@"
+STUB
+chmod +x "$root/race-bin/jq"
+env -i PATH="$root/race-bin:$root/bin:$PATH" HOME="$root/race-home" CLAUDE_GO_KEY=go-made-up \
+  RACE_SEEN="$root/race-seen" REAL_JQ="$REAL_JQ" "$here/claude-go" -- -p hi >/dev/null 2>&1 &
+pid1=$!
+env -i PATH="$root/race-bin:$root/bin:$PATH" HOME="$root/race-home" CLAUDE_GO_KEY=go-made-up \
+  RACE_SEEN="$root/race-seen" REAL_JQ="$REAL_JQ" "$here/claude-go" -- -p hi >/dev/null 2>&1 &
+pid2=$!
+wait "$pid1"; rc1=$?
+wait "$pid2"; rc2=$?
+race_dir="$root/race-home/.local/state/claude-go/default"
+race_st="$race_dir/settings.json"
+leftovers=$(find "$race_dir" -name 'settings.json.*' 2>/dev/null | wc -l)
+check concurrent-settings-update bash -c '
+  [ "$1" = 0 ] && [ "$2" = 0 ] && [ "$3" = 0 ] && jq -e ".includeCoAuthoredBy == false" "$4" >/dev/null 2>&1
+' _ "$rc1" "$rc2" "$leftovers" "$race_st"
 exit $fails

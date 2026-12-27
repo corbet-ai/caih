@@ -225,6 +225,15 @@ pub fn classify_http_code(code: u64) -> Option<ErrorKind> {
     }
 }
 
+fn contains_code(haystack: &str, code: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    haystack.match_indices(code).any(|(pos, _)| {
+        let before = pos == 0 || !bytes[pos - 1].is_ascii_digit();
+        let after = pos + code.len() == bytes.len() || !bytes[pos + code.len()].is_ascii_digit();
+        before && after
+    })
+}
+
 /// Inspect raw text ONLY to classify it into a fixed `ErrorKind`. Never returns any slice of
 /// `text`.
 pub fn classify_text_kind(text: &str) -> Option<ErrorKind> {
@@ -236,14 +245,14 @@ pub fn classify_text_kind(text: &str) -> Option<ErrorKind> {
         || lower.contains("network")
     {
         Some(ErrorKind::NetworkError)
-    } else if lower.contains("429")
+    } else if contains_code(&lower, "429")
         || lower.contains("rate limit")
         || lower.contains("rate_limit")
         || lower.contains("too many requests")
         || lower.contains("overloaded")
     {
         Some(ErrorKind::RateLimit)
-    } else if lower.contains("402")
+    } else if contains_code(&lower, "402")
         || lower.contains("payment required")
         || lower.contains("insufficient balance")
         || lower.contains("no balance")
@@ -262,11 +271,10 @@ pub fn classify_text_kind(text: &str) -> Option<ErrorKind> {
         || lower.contains("5-hour limit")
         || lower.contains("five-hour limit")
         || lower.contains("exhausted")
-        || lower.contains("refused")
     {
         Some(ErrorKind::QuotaExceeded)
-    } else if lower.contains("401")
-        || lower.contains("403")
+    } else if contains_code(&lower, "401")
+        || contains_code(&lower, "403")
         || lower.contains("unauthorized")
         || lower.contains("forbidden")
         || lower.contains("invalid api key")
@@ -498,5 +506,22 @@ mod tests {
         assert!(ErrorKind::RateLimit.is_exhaustion());
         assert!(ErrorKind::PaymentRequired.is_exhaustion());
         assert!(!ErrorKind::NetworkError.is_exhaustion());
+    }
+
+    #[test]
+    fn digits_inside_larger_numbers_and_bare_refused_are_not_exhaustion() {
+        assert_eq!(classify_text_kind(r#"{"duration_ms": 14290}"#), None);
+        assert_eq!(classify_text_kind("count 40200"), None);
+        assert_eq!(classify_text_kind("exit 1401"), None);
+        assert_eq!(classify_text_kind("code 2403"), None);
+        assert_eq!(classify_text_kind("permission refused"), None);
+
+        assert_eq!(classify_text_kind("HTTP 429"), Some(ErrorKind::RateLimit));
+        assert_eq!(
+            classify_text_kind("status=402"),
+            Some(ErrorKind::PaymentRequired)
+        );
+        assert_eq!(classify_text_kind("401"), Some(ErrorKind::AuthError));
+        assert_eq!(classify_text_kind("403"), Some(ErrorKind::AuthError));
     }
 }

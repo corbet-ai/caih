@@ -60,6 +60,7 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
+[[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid worker name: $name"
 
 case $me in
   claude-go)
@@ -105,8 +106,13 @@ mkdir -p "$cfg"
 # No AI attribution in commits: the worker's own config directory does not inherit ~/.claude/settings.json,
 # so the setting is written here on every start.
 st=$cfg/settings.json
-[ -s "$st" ] || echo '{}' > "$st"
-jq '.attribution = {commit: "", pr: "", sessionUrl: false} | .includeCoAuthoredBy = false' "$st" > "$st.new" && mv "$st.new" "$st"
+tmp=$(mktemp "$st.XXXXXX")
+if [ -s "$st" ]; then
+  jq '.attribution = {commit: "", pr: "", sessionUrl: false} | .includeCoAuthoredBy = false' "$st" > "$tmp"
+else
+  jq '.attribution = {commit: "", pr: "", sessionUrl: false} | .includeCoAuthoredBy = false' <<< '{}' > "$tmp"
+fi || { rm -f "$tmp"; exit 1; }
+mv -f "$tmp" "$st"
 if [ "$me" = claude-fla ]; then export NODE_EXTRA_CA_CERTS=${NODE_EXTRA_CA_CERTS:-/etc/ssl/certs/ca-certificates.crt}; fi
 
 export CLAUDE_CONFIG_DIR=$cfg

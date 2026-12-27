@@ -40,6 +40,16 @@ mkdir -p "$logdir"
 log=$logdir/opencode-$title.log
 # failed: judged on the lines of the current attempt only (from byte $attempt_at of the log).
 failed() { tail -c "+$((attempt_at + 1))" "$log" | tail -n 40 | grep -q -i -E 'rate limit|429|capacity|usage limit|FreeUsageLimit|ECONNRESET|timed out|Model unavailable'; }
+active_pid=""
+cleanup() {
+  if [ -n "${active_pid:-}" ]; then
+    kill -TERM -- "-$active_pid" 2>/dev/null || true
+    sleep 0.1
+    kill -KILL -- "-$active_pid" 2>/dev/null || true
+  fi
+}
+trap 'cleanup; exit 143' TERM
+trap 'cleanup; exit 130' INT
 run() {
   local session_id
   local -a session_args=()
@@ -48,7 +58,7 @@ run() {
   # A failed lookup must not silently create a replacement session.
   if ! session_id=$(
     set -o pipefail
-    ( cd "$dir" && timeout -k 5 "$list_limit" opencode session list --standalone --format json --max-count 200 ) |
+    ( cd "$dir" && timeout -k 5 "$list_limit" opencode session list --standalone --format json --max-count 200 ) 9>&- |
       python3 -c 'import json, pathlib, sys
 titles = {sys.argv[1], sys.argv[2]}
 directory = pathlib.Path(sys.argv[3]).resolve()
@@ -62,7 +72,7 @@ for session in sessions:
 ' "opencode-$title" "muse-$title" "$dir"
   ) 2>> "$log"; then
     echo '=== session lookup failed; preserving existing context' >> "$log"
-    return 1
+    return 126
   fi
   [ -n "$session_id" ] && session_args=(--session "$session_id")
   # CKG_PROFILE names the access profile of ckg, a knowledge base tool; without ckg the variable does nothing.
@@ -71,14 +81,15 @@ for session in sessions:
   # $! is the setsid leader pid, i.e. the new process group id.
   local start_ms deadline ping pid hung=0
   start_ms=$(date +%s%3N)
-  ( cd "$dir" && exec env CKG_PROFILE=free-provider setsid timeout -k 30 "$2" opencode run --standalone --auto -m "$1" "${session_args[@]}" --title "opencode-$title" -- "$text" ) >> "$log" 2>&1 &
+  ( cd "$dir" && exec env CKG_PROFILE=free-provider setsid timeout -k 30 "$2" opencode run --standalone --auto -m "$1" "${session_args[@]}" --title "opencode-$title" -- "$text" ) >> "$log" 2>&1 9>&- &
   pid=$!
+  active_pid=$pid
   deadline=$(( start_ms + ${MUSE_START_WATCHDOG:-90} * 1000 ))
   ping=${MUSE_START_POLL:-5}
   # A run is alive once a session with this title and directory shows an
   # `updated` timestamp at/after the launch. No session => hung during startup.
   while kill -0 "$pid" 2>/dev/null; do
-    if ( cd "$dir" && timeout -k 5 "$list_limit" opencode session list --standalone --format json --max-count 200 ) 2>> "$log" |
+    if ( cd "$dir" && timeout -k 5 "$list_limit" opencode session list --standalone --format json --max-count 200 ) 9>&- 2>> "$log" |
       python3 -c 'import json, pathlib, sys
 titles = {sys.argv[1], sys.argv[2]}
 directory, since = pathlib.Path(sys.argv[3]).resolve(), int(sys.argv[4])
@@ -105,10 +116,13 @@ sys.exit(1)
     for i in 1 2 3 4 5; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
     kill -KILL -- "-$pid" 2>/dev/null
     wait "$pid" 2>/dev/null
+    active_pid=""
     return 125
   fi
   wait "$pid"
-  return $?
+  local rc=$?
+  active_pid=""
+  return $rc
 }
 qwen_used=0
 hang_retried=0
@@ -117,13 +131,13 @@ for i in $(seq 1 "$max"); do
   free_ok && model=$free
   if [ "$i" -gt 3 ] && [ "$qwen_used" = 0 ] && [ "${QWEN_FALLBACK:-0}" = 1 ]; then
     exec 9>"$lock"
-    if flock -n 9; then model=$qwen; limit=6h; qwen_used=1; fi
+    if flock -n 9; then model=$qwen; limit=6h; qwen_used=1; else exec 9>&-; fi
   fi
   echo "=== attempt $i model $model $(date -Is)" >> "$log"
   attempt_at=$(wc -c < "$log")
   began=$(date +%s)
   run "$model" "$limit"; rc=$?
-  [ "$model" = "$qwen" ] && flock -u 9 2>/dev/null
+  if [ "$model" = "$qwen" ]; then flock -u 9 2>/dev/null; exec 9>&-; fi
   # The time limit ends the run: 124, or 137 when the process had to be killed after it. No retry.
   if [ "$rc" -eq 124 ] || { [ "$rc" -eq 137 ] && [ $(( $(date +%s) - began )) -ge $(( ${limit%h} * 3600 )) ]; }; then
     echo "=== time limit $limit reached ($model) $(date -Is)" | tee -a "$log" >&2
@@ -141,7 +155,7 @@ for i in $(seq 1 "$max"); do
     exit 3
   fi
   if [ $rc -eq 0 ] && ! failed; then echo "=== done ($model) $(date -Is)" >> "$log"; exit 0; fi
-  if [ -n "$free" ] && [ "$model" = "$free" ]; then date +%s > "$cool"; echo "=== free tier limited; cooldown, switching to $muse" >> "$log"; continue; fi
+  if [ "$rc" -ne 126 ] && [ -n "$free" ] && [ "$model" = "$free" ]; then date +%s > "$cool"; echo "=== free tier limited; cooldown, switching to $muse" >> "$log"; continue; fi
   sleep $(( 60 * (i < 6 ? i : 6) ))
 done
 echo "=== gave up after $max attempts $(date -Is)" >> "$log"; exit 1

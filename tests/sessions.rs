@@ -464,3 +464,60 @@ fn concurrent_writers_record_one_declaration_per_id() {
     }
     assert_eq!(journal_lines(&tmp), IDS);
 }
+
+#[test]
+fn new_session_must_start_declared() {
+    let tmp = tempfile::tempdir().unwrap();
+    let reg = registry(&tmp);
+    let (h, l) = real_pairs(1).remove(0);
+    for state in [
+        SessionState::Running,
+        SessionState::Finished,
+        SessionState::Failed,
+        SessionState::TimedOut,
+        SessionState::Interrupted,
+    ] {
+        let err = reg
+            .append(&session("s", &h, &l, state, T0))
+            .expect_err("non-declared initial state must fail");
+        assert!(err.to_string().contains("declared"), "{state:?}: {err:#}");
+    }
+    assert_eq!(journal_lines(&tmp), 0);
+}
+
+#[test]
+fn session_id_rejects_whitespace_and_control_chars() {
+    let tmp = tempfile::tempdir().unwrap();
+    let reg = registry(&tmp);
+    let (h, l) = real_pairs(1).remove(0);
+    for bad_id in ["a b", "a\nb", "a\tb", "a\u{7}b"] {
+        assert!(
+            reg.append(&session(bad_id, &h, &l, SessionState::Declared, T0))
+                .is_err(),
+            "accepted bad id {bad_id:?}"
+        );
+    }
+    assert_eq!(journal_lines(&tmp), 0);
+
+    let bin = env!("CARGO_BIN_EXE_caih");
+    let file = tmp.path().join("nested").join("sessions.jsonl");
+    let out = Command::new(bin)
+        .args([
+            "sessions",
+            "declare",
+            "--id",
+            "a b\nfake",
+            "--harness",
+            &h,
+            "--launch",
+            &l,
+        ])
+        .arg("--sessions-file")
+        .arg(&file)
+        .arg("--cards-dir")
+        .arg(cards_dir())
+        .output()
+        .expect("run declare");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(journal_lines(&tmp), 0);
+}
