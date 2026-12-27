@@ -102,6 +102,12 @@ refused directory-holds-the-cage cage "$here" "$t/home/tools/probe"
 mkdir "$t/bin"; printf '#!/bin/sh\ntouch "%s"\n' "$t/job/ran" > "$t/bin/bash"; chmod +x "$t/bin/bash"; cp "$t/bin/bash" "$t/job/bash"
 cp "$t/bin/bash" "$t/bin/realpath"
 refused directory-on-path env PATH="$t/bin:$PATH" HOME="$t/home" CAGE_DIR="$t/real/cage" "$BASH" "$here/cage" "$t/bin" probe
+# The same behind a link and in another spelling, with a program the cage itself uses: it must not run even once.
+printf '#!/bin/sh\ntouch "%s"\nexec /usr/bin/realpath "$@"\n' "$t/early" > "$t/job/realpath"; chmod +x "$t/job/realpath"; ln -s job "$t/to-job"
+for spelled in "$t/to-job" "$t//job" "$t/bin/../job"; do
+  refused "directory-on-path ${spelled#"$t"}" env PATH="$spelled:$PATH" HOME="$t/home" CAGE_DIR="$t/real/cage" "$BASH" "$here/cage" "$t/job" probe
+done
+check nothing-ran-before-the-check "$([ -e "$t/early" ] && echo ran)" ""; rm "$t/job/realpath" "$t/to-job"
 printf '#!/bin/sh\ntouch "%s"\n' "$t/job/foreign" > "$t/job/bash"
 got=$(cd "$t/job"; env PATH=".::$PATH" HOME="$t/home" CAGE_DIR="$t/real/cage" "$BASH" "$here/cage" "$t/job" probe >/dev/null 2>&1; echo $?)
 check no-foreign-shell "$got$([ -e "$t/job/foreign" ] && echo " foreign")" 7; rm -f "$t/job/bash"
@@ -122,9 +128,9 @@ refused system-directory cage /usr/lib "$t/home/tools/probe"
 # Without a network of its own the harness never starts, neither when connecting fails nor when start.py is killed.
 mkdir "$t/fake"; printf '#!/bin/sh\nexit 1\n' > "$t/fake/pasta"; chmod +x "$t/fake/pasta"
 refused no-network-no-start env PATH="$t/fake:$PATH" HOME="$t/home" CAGE_DIR="$t/home/.config/caih/cage" "$here/cage" "$t/job" probe
-printf '#!/bin/sh\nkill -9 "$PPID"\n' > "$t/fake/pasta"
+printf '#!/bin/sh\ntouch "%s"\nkill -9 "$PPID"\n' "$t/connecting" > "$t/fake/pasta"
 env PATH="$t/fake:$PATH" HOME="$t/home" CAGE_DIR="$t/home/.config/caih/cage" "$here/cage" "$t/job" probe >/dev/null 2>&1; sleep 1
-check killed-starter-no-start "$([ -e "$t/job/ran" ] && echo ran)" ""
+check killed-starter-no-start "$([ -e "$t/connecting" ] && echo connecting)$([ -e "$t/job/ran" ] && echo ran)" connecting
 # Killed from outside while the harness runs: the harness ends too.
 printf '#!/usr/bin/env bash\nwhile :; do echo x >> "%s"; sleep 0.1; done\n' "$t/job/beat" > "$t/home/tools/loop"; chmod +x "$t/home/tools/loop"
 printf 'program=%q; see=(%q)\n' "$t/home/tools/loop" "$t/home/tools" > "$t/home/.config/caih/cage/loop.sh"
@@ -133,5 +139,9 @@ for _ in $(seq 100); do [ -s "$t/job/beat" ] && break; sleep 0.1; done
 { kill -9 "$runs"; wait "$runs"; } 2>/dev/null; sleep 0.5; before=$(wc -c < "$t/job/beat"); sleep 0.5
 check killed-starter-ends-the-harness "$([ "$before" -gt 0 ] && [ "$(wc -c < "$t/job/beat")" = "$before" ] && echo ended)" ended
 printf 'program=%q; see=("$HOME/not-there")\n' "$t/home/tools/probe" > "$t/home/.config/caih/cage/probe.sh"
+# A home that is reached through a link: the settings name their files by it.
+printf '#!/usr/bin/env bash\n[ -r "$HOME/tools/probe" ] && exit 7; exit 6\n' > "$t/home/tools/athome"; chmod +x "$t/home/tools/athome"; ln -s home "$t/home-link"
+printf 'program="$HOME/tools/athome"; see=("$HOME/tools")\n' > "$t/home/.config/caih/cage/athome.sh"
+check home-through-a-link "$(env -u XDG_CONFIG_HOME -u CAGE_DIR HOME="$t/home-link" "$here/cage" "$t/job" athome >/dev/null 2>&1; echo $?)" 7
 check missing-path "$(cage "$t/job" "$t/home/tools/probe" >/dev/null 2>&1; echo $?)" 125
 exit $fails

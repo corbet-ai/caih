@@ -23,8 +23,11 @@ for p in "${path[@]}"; do case $p in /*) PATH+=${PATH:+:}$p ;; esac; done
 export PATH
 for need in bwrap pasta python3 ip nsenter; do type -P "$need" >/dev/null || die "$need is missing" 127; done
 case $dir in /*) ;; *) die "DIR must be an absolute path: $dir" ;; esac
-for p in "${path[@]}"; do case ${p%/}/ in "${dir%/}"/*) die "DIR holds a directory of PATH: $p" ;; esac; done  # before a program is started
-[ -d "$dir" ] && [ "$(realpath -- "$dir")" = "$dir" ] || die "DIR is not a directory, or a link leads to it: $dir"
+# Before any program is started, with means of the shell only: no directory of PATH is DIR or lies in it, however it is spelled.
+real() { (CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P); }
+[ -d "$dir" ] && [ "$(real "$dir")" = "$dir" ] || die "DIR is not a directory, or a link leads to it: $dir"
+IFS=: read -ra path <<<"$PATH"
+for p in "${path[@]}"; do case ${p%/}/:$(real "$p")/ in "${dir%/}"/* | *:"${dir%/}"/*) die "DIR holds a directory of PATH: $p" ;; esac; done
 # apart WHAT PATH...: DIR neither holds PATH nor lies in it, nor does it hold a link on the way there: who can write DIR
 # could turn such a link elsewhere for the next run. Walks PATH as the kernel does, link by link.
 apart() {
@@ -51,12 +54,12 @@ apart() {
     case $at/ in "${dir%/}"/*) die "DIR holds $what: $at" ;; esac
   done
 }
+for p in readlink realpath bash bwrap pasta python3 ip nsenter dirname basename; do apart "a program of the cage" "$(type -P "$p")"; done
 for d in /usr /etc /opt /nix /bin /sbin /lib /lib64 /proc /sys /dev /run /boot; do apart "the system" "$d"; done
 here=$(dirname "$(realpath -- "$0")"); shell=$(realpath -- "$BASH")
 apart "the cage itself" "$0" "$here" "$here/start.py"; apart "the shell" "$BASH"
 IFS=: read -ra path <<<"$PATH"; apart "a directory of PATH" "${path[@]}"
-for p in bash bwrap pasta python3 ip nsenter realpath readlink dirname basename; do apart "a program of the cage" "$(type -P "$p")"; done
-home=$(realpath -- "$HOME")
+home=$(realpath -- "$HOME"); export HOME=$home  # the settings name their paths by it, and inside it is the same
 case $home/ in "${dir%/}"/*) die "DIR holds the home directory: $dir" ;; esac
 case $dir in /tmp | /var | /var/tmp) die "DIR is shared by everyone: $dir" ;; esac
 
@@ -88,5 +91,4 @@ for p in "${see[@]}"; do [ -e "$p" ] || die "see: no such path: $p"; apart "a pa
 for p in "${write[@]}"; do [ -e "$p" ] || die "write: no such path: $p"; apart "a path of write" "$p"; args+=(--bind "$p" "$p"); done
 args+=(--bind "$dir" "$dir" --chdir "$dir")
 for v in "${pass[@]}"; do [ -n "${!v:-}" ] || die "pass: $v has no value"; export "${v?}"; done
-export HOME=$home
 exec python3 -I "$here/start.py" "$shell" "${lan:-0}" "PATH HOME LANG LC_ALL TZ TERM ${pass[*]}" "${args[@]}" -- "$program" "$@"

@@ -7,7 +7,7 @@ description = "Harnesses and safe subprocess execution, structured error classif
 repository = "https://git.corbet.ch/corbet-ai/caih"
 publish = true
 # The launcher and worker scripts are not part of the library package.
-exclude = ["/clcd", "/cocd", "/cant", "/sessions", "/ccdx", "/cgmn", "/cgrk"]
+exclude = ["/cage", "/clcd", "/cocd", "/cant", "/sessions", "/ccdx", "/cgmn", "/cgrk"]
 
 [[bin]]
 name = "caih"
