@@ -827,7 +827,18 @@ fn group_exists(pgid: u32) -> bool {
 /// for ever, so the process table is asked too. `true` where it cannot tell; `false` for a
 /// `pgid` that names no group of its own (0, 1, beyond `pid_t`).
 pub fn group_runs(pgid: u32) -> bool {
-    group_exists(pgid) && !only_ended_processes(pgid, list_processes, read_small_file)
+    group_runs_with(pgid, group_exists, list_processes, read_small_file)
+}
+
+fn group_runs_with(
+    pgid: u32,
+    mut exists: impl FnMut(u32) -> bool,
+    list: impl FnMut() -> std::io::Result<Vec<u32>>,
+    read: impl Fn(&Path) -> std::io::Result<Vec<u8>>,
+) -> bool {
+    // Asked again at the end: a member that has ended may be collected between the first
+    // check and the listing, which then shows nobody.
+    exists(pgid) && !only_ended_processes(pgid, list, read) && exists(pgid)
 }
 
 /// How often the process table is listed before a group that keeps changing counts as running.
@@ -1348,5 +1359,39 @@ mod tests {
         let argv = vec!["sleep".to_string(), "1000".into()];
         let mut child = spawn_command(&spec(&argv, NO_LIMIT)).unwrap();
         assert_eq!(end_at_deadline(&mut child).unwrap(), None);
+    }
+
+    #[test]
+    fn a_group_collected_before_the_listing_does_not_run() {
+        let mut calls = 0usize;
+        let running = group_runs_with(
+            LEADER,
+            |_| {
+                calls += 1;
+                calls == 1
+            },
+            || Ok(Vec::new()),
+            |_| Err(std::io::ErrorKind::NotFound.into()),
+        );
+        assert!(!running);
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn a_group_collected_while_we_ask_does_not_run() {
+        use std::os::unix::process::CommandExt as _;
+        for round in 0..30u32 {
+            let mut child = Command::new("true").process_group(0).spawn().unwrap();
+            let pgid = child.id();
+            wait_until_ended(pgid);
+            let collector = thread::spawn(move || {
+                thread::sleep(Duration::from_micros(u64::from(round) * 100));
+                child.wait().unwrap();
+            });
+            while !collector.is_finished() {
+                assert!(!group_runs(pgid), "round {round}");
+            }
+            collector.join().unwrap();
+        }
     }
 }
