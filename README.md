@@ -33,8 +33,8 @@ no free text. The kind `unsupported` means we refused to send the request and
 the provider never saw it. The new fields are absent from older records, which
 stay readable, and a reader built before them ignores them.
 
-A kind this version does not know is read as `other`: its name is kept and
-written back, and the file is not refused. A reader built before that refuses a
+A kind this version does not know is read as `other`: a plain name is kept and
+written back (otherwise `other`), and the file is not refused. A reader built before that refuses a
 whole file at one kind it does not know, `unsupported` included. `parse` does not fill `http_status` or the error's
 `retry_after_secs`: a parsed retry delay is in `Parsed.retry_after_secs`.
 
@@ -50,8 +50,8 @@ process table cannot tell, the group runs.
 `cait render` names, by server id, the variables each server needs
 (`requires_env`). Before a launcher starts a harness that is handed servers,
 `required_env` looks every one up in the launcher's own environment and returns
-the entries for `Spec.env`: those variables and no other, on top of the minimal
-environment. A variable that is not set, is empty, is not text or is removed by
+the entries for `Spec.env`: those variables (except `PATH`) and no other, on top
+of the minimal environment. A variable that is not set, is empty, is not text or is removed by
 the launch is refused by server and name, never with a value, and the launcher
 starts nothing, records `ErrorInfo::from(&missing)` (kind `unsupported`) and
 exits 2. Printing a `Spec` shows the names of its variables

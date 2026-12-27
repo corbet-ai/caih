@@ -3,8 +3,9 @@
 # of this machine (a default route); nothing outside is called.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-for need in bwrap pasta ip nsenter; do command -v "$need" >/dev/null || { echo "SKIP: no $need"; exit 0; }; done
-ip -4 route show default | grep -q . || { echo "SKIP: no default route"; exit 0; }
+skip_rc=0; skip_tag=SKIP; [ "${CAGE_REQUIRE:-0}" = 1 ] && { skip_rc=1; skip_tag=FAIL; }
+for need in bwrap pasta ip nsenter; do command -v "$need" >/dev/null || { echo "$skip_tag: no $need"; exit "$skip_rc"; }; done
+ip -4 route show default | grep -q . || { echo "$skip_tag: no default route"; exit "$skip_rc"; }
 base=${CAGE_TEST_BASE:-$HOME/.cache}; mkdir -p "$base"
 t=$(realpath "$(mktemp -d "$base/cage-test.XXXXXX")")
 trap 'rm -rf "$t"' EXIT
@@ -28,18 +29,21 @@ cat "/proc/$OUTSIDE/environ" >/dev/null 2>&1 && echo LEAK-environment
 [ "$(readlink /proc/self/cwd)" = "$PWD" ] && echo own-proc-works
 env | grep -q BASH_FUNC && echo LEAK-function
 python3 -I - "$PORT" "$NAME" <<'PY'
-import socket, sys
-def tries(what, family, address):
+import errno, socket, sys
+def tries(what, family, address, want_errno=None):
     s = socket.socket(family)
     s.settimeout(3)
     try:
         s.connect(address)
         print("LEAK-" + what)
-    except OSError:
-        print("closed-" + what)
+    except OSError as e:
+        if want_errno is None or e.errno == want_errno:
+            print("closed-" + what)
+        else:
+            print(f"unexpected-{what}-errno-{e.errno}")
 tries("loopback", socket.AF_INET, ("127.0.0.1", int(sys.argv[1])))
 tries("abstract-socket", socket.AF_UNIX, chr(0) + sys.argv[2])
-tries("private-network", socket.AF_INET, ("192.168.0.1", 80))
+tries("private-network", socket.AF_INET, ("192.168.0.1", 80), errno.ENETUNREACH)
 PY
 ip -4 route | grep -q '^default' && echo way-out
 touch "$T/job/ran"

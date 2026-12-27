@@ -154,7 +154,7 @@ class Run(unittest.TestCase):
         self.assertIn("exit=error", err.getvalue())
         self.assertIn("init", err.getvalue())
 
-        class OtherSystem:
+        class OtherSystem(FakeSystem):
             subtype = "other"
             data = {}
 
@@ -169,6 +169,23 @@ class Run(unittest.TestCase):
             code = asyncio.run(cr.run(args, "p", KEY))
         self.assertEqual(code, 1)
         self.assertIn("exit=error", err.getvalue())
+        self.assertIn("FakeResult", err.getvalue())
+
+        class OauthInit(FakeSystem):
+            subtype = "init"
+            data = {"apiKeySource": "oauth"}
+
+        async def wrong_key_source(prompt, options):
+            yield OauthInit()
+            yield FakeResult(cost=0.1)
+
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(
+                cr, query=wrong_key_source, SystemMessage=FakeSystem, ResultMessage=FakeResult, STATE=Path(tmp), ORGS={}), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = asyncio.run(cr.run(args, "p", KEY))
+        self.assertEqual(code, 1)
+        self.assertIn("apiKeySource", err.getvalue())
 
     def test_inherited_anthropic_and_ttl_env_is_cleared(self):
         captured = {}

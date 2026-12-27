@@ -86,9 +86,6 @@ for f in sorted(glob.glob(f"{home}/.local/state/creditrun/*.jsonl")):
             continue
         seen.add(mid)
         lineages[d.get("parent_tool_use_id")].append(d)
-    tot = collections.Counter()
-    cost = 0.0
-    comp = collections.Counter()  # USD by component
     mu = result.get("model_usage") or {}
     model_main = max(mu, key=lambda m: mu[m].get("costUSD") or 0) if mu else msgs[0]["model"]
     first_read = first_create = None
@@ -105,11 +102,6 @@ for f in sorted(glob.glob(f"{home}/.local/state/creditrun/*.jsonl")):
                 c5 = u.get("cache_creation_input_tokens", 0) or 0
             rd = u.get("cache_read_input_tokens", 0)
             inp = u.get("input_tokens", 0)
-            out = u.get("output_tokens", 0)
-            r = RATE.get(d["model"], RATE["claude-sonnet-5-5"])
-            tot["input"] += inp; tot["c5"] += c5; tot["c1"] += c1; tot["read"] += rd; tot["out"] += out
-            comp["input"] += inp * r[0] / 1e6; comp["write"] += (c5 * r[1] + c1 * r[2]) / 1e6
-            comp["read"] += rd * r[3] / 1e6; comp["out"] += out * r[4] / 1e6
             t = times.get(d["message_id"])
             total = inp + c5 + c1 + rd
             if lin is None and i == 0:
@@ -122,7 +114,7 @@ for f in sorted(glob.glob(f"{home}/.local/state/creditrun/*.jsonl")):
                     misses.append((name, d["model"], lost, gap, cause, lin is not None, tooldesc.get(prev_mid, [])))
             prev_total, prev_t, prev_mid = total, t, d["message_id"]
     # authoritative totals (all models, sub-agents, background haiku calls) from the result message
-    tot = collections.Counter(); comp = collections.Counter(); sdkcost = 0.0
+    tot = collections.Counter(); comp = collections.Counter()
     bym = {}
     for m, u in mu.items():
         r = RATE.get(m, RATE["claude-sonnet-5-5"])
@@ -135,9 +127,7 @@ for f in sorted(glob.glob(f"{home}/.local/state/creditrun/*.jsonl")):
             w5 = u.get("cacheCreationInputTokens", 0) or 0
         tot["input"] += i_; tot["c5"] += w5; tot["c1"] += w1; tot["read"] += rd_; tot["out"] += o_
         comp["input"] += i_ * r[0] / 1e6; comp["write"] += (w5 * r[1] + w1 * r[2]) / 1e6; comp["read"] += rd_ * r[3] / 1e6; comp["out"] += o_ * r[4] / 1e6
-        sdkcost += u.get("costUSD", 0) or 0
         bym[m] = (w5, w1, rd_, i_)
-    cwd = None
     allin = tot["input"] + tot["c5"] + tot["c1"] + tot["read"]
     rows.append(dict(bym=bym, 
         name=name, model=model_main.replace("claude-", ""), turns=result["num_turns"],

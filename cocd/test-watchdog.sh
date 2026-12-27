@@ -81,7 +81,7 @@ case "$1" in
     printf '[{"id":"ses_test0001","title":"opencode-%s","directory":"%s","updated":%s}]\n' \
       "$STUB_TITLE" "$PWD" "$(date +%s%3N)"
     ;;
-  run) sleep 2 ;;
+  run) sleep 4 ;;
 esac
 exit 0
 STUB
@@ -89,7 +89,7 @@ chmod +x "$b/bin/opencode"
 
 t0=$(date +%s)
 env -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u OPENCODE_RUN_LOG_DIR -u COCD_SETTINGS PATH="$b/bin:$PATH" HOME="$b/home" XDG_RUNTIME_DIR="$b/xdg" STUB_TITLE=t \
-  MUSE_START_WATCHDOG=10 MUSE_START_POLL=1 \
+  MUSE_START_WATCHDOG=2 MUSE_START_POLL=1 \
   "$root/prog/opencode-run" t "$b/work" "$b/brief.txt" 3 2>"$b/stderr.txt"
 rc=$?
 elapsed=$(( $(date +%s) - t0 ))
@@ -120,15 +120,18 @@ case "$1" in
     printf '[{"id":"ses_test0003","title":"muse-%s","directory":"%s","updated":%s}]\n' \
       "$STUB_TITLE" "$PWD" "$(date +%s%3N)"
     ;;
-  run) sleep 2 ;;
+  run)
+    printf '%s\n' "$*" > "$STUB_ARGS"
+    sleep 4
+    ;;
 esac
 exit 0
 STUB
 chmod +x "$c/bin/opencode"
 
 t0=$(date +%s)
-env -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u OPENCODE_RUN_LOG_DIR -u COCD_SETTINGS PATH="$c/bin:$PATH" HOME="$c/home" XDG_RUNTIME_DIR="$c/xdg" STUB_TITLE=t \
-  MUSE_START_WATCHDOG=10 MUSE_START_POLL=1 \
+env -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u OPENCODE_RUN_LOG_DIR -u COCD_SETTINGS PATH="$c/bin:$PATH" HOME="$c/home" XDG_RUNTIME_DIR="$c/xdg" STUB_TITLE=t STUB_ARGS="$c/args" \
+  MUSE_START_WATCHDOG=2 MUSE_START_POLL=1 \
   "$root/prog/opencode-run" t "$c/work" "$c/brief.txt" 3 2>"$c/stderr.txt"
 rc=$?
 elapsed=$(( $(date +%s) - t0 ))
@@ -143,9 +146,11 @@ cat "$c/stderr.txt"
 [ "$rc" -eq 0 ] && result C-exit ok "exit 0" || result C-exit fail "rc=$rc, want 0"
 grep -qF '=== startup hang' "$log" 2>/dev/null &&
   result C-nohang fail "watchdog fired on a legacy-titled session" || result C-nohang ok "legacy 'muse-' title counted as alive"
+grep -qF -- '--session ses_test0003' "$c/args" 2>/dev/null &&
+  result C-session ok "passed --session ses_test0003" || result C-session fail "missing --session ses_test0003 ($(cat "$c/args" 2>/dev/null))"
 
 # ---------------------------------------------------------------- syntax check
 if bash -n "$here/opencode-run"; then result syntax ok "bash -n ./opencode-run"; else result syntax fail "bash -n ./opencode-run"; fi
 
-note "=== $(( 12 - fails ))/12 checks passed"
+note "=== $(( 14 - fails ))/14 checks passed"
 exit $(( fails > 0 ))

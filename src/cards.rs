@@ -117,10 +117,6 @@ pub struct CardLaunch {
     /// Required (on launch or card) for reviewer orders (`--not-maker`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maker: Option<String>,
-    /// Environment variable whose presence (non-empty) reveals a key; used only to reject
-    /// cards that would embed a secret. Never a key value.
-    #[serde(default)]
-    pub secret_env: Vec<String>,
     /// Remote snapshot transport (remote harness only); absent on local launches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteTransport>,
@@ -405,7 +401,6 @@ pub fn validate_card(card: &HarnessCard, expected_stem: Option<&str>) -> Result<
                 );
             }
         }
-        let _ = &launch.secret_env;
     }
     for (name, val) in [
         ("binary", &card.origin.binary),

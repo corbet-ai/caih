@@ -11,6 +11,7 @@ providers as data, called by three names (symlinks):
 
     claude-go [--name WORKER] [--model ID] -- -p "task"
     claude-free [--provider P] [--name WORKER] [--model ID] -- -p "task"
+    claude-fla [--name WORKER] [--model ID] -- -p "task"
     claude-fla models
     claude-go usage                 # what is left of the plan: window, percent, reset; no model call
     claude-go check                 # fails, saying why, when the plan is too low to start

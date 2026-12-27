@@ -671,7 +671,7 @@ fn wait_within(pid: u32, budget: Duration) -> std::io::Result<bool> {
 /// while the uncollected child still holds its number, which afterwards may be a stranger's.
 fn end_group(child: &mut Child) -> std::io::Result<ExitStatus> {
     let pid = child.id();
-    kill_group(pid);
+    send_signal_to_group(pid, libc::SIGKILL);
     forget_group(pid);
     let status = child.wait()?;
     wait_group_dead(pid, Duration::from_millis(500));
@@ -798,15 +798,6 @@ fn send_signal_to_group(pid: u32, sig: i32) {
     unsafe {
         libc::kill(-(pid as libc::pid_t), sig);
     }
-}
-
-fn kill_group(pid: u32) {
-    if pid <= 1 || pid > i32::MAX as u32 {
-        return;
-    }
-    use nix::sys::signal::{Signal, killpg};
-    use nix::unistd::Pid;
-    let _ = killpg(Pid::from_raw(pid as i32), Signal::SIGKILL);
 }
 
 /// Whether `kill(-pgid, 0)` reaches a process of the group. It also reaches one that has ended
@@ -999,12 +990,12 @@ mod tests {
 
     #[test]
     fn a_timeout_kills_the_command_and_its_children() {
-        // The output pipes close only when the background child is gone too, so returning before
-        // the sleeps would have ended says that both were killed.
-        let o = sh("sleep 1000 & sleep 1000", Duration::from_secs(1));
+        let o = sh("sleep 1000 & echo $!; sleep 1000", Duration::from_secs(1));
         assert!(o.timed_out);
         assert_eq!(o.code, None);
         assert!(o.seconds < 1000.0);
+        let child_pid: u32 = o.stdout.trim().parse().expect("child pid");
+        assert!(!runs(child_pid), "child {child_pid} still running");
     }
 
     #[test]
