@@ -195,11 +195,12 @@ output = "agy-json"
 timeout_secs = 2700
 
 # Pictures: agy's subagent makes them; only the prompt can be set, and the tool names no picture model.
+# On 28 December 2026 several attempts met a server without capacity (503) and came through on the second or third try.
 # Kept after `agy-neon-low`: offers of that model through `agy-cli` take the first launch naming it.
 [[launches]]
 id = "agy-picture"
 maker = "google"
-argv = ["agy", "-p", "Read the brief file {brief_file}. Use the subagent image-generator to make exactly the pictures the brief asks for, with no second try. Copy the files it makes unchanged into the folder files/. Do not draw pictures with code.", "--model", "gemini-4-neon-low", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+argv = ["agy", "-p", "Read the brief file {brief_file}. Use the subagent image-generator to make exactly the pictures the brief asks for. Only when it reports that no capacity is available (503): wait a minute and let it try again, at most three times; a picture that was made is never made again. Wait until it has finished, then copy the files it made unchanged into the folder files/. Your work ends only when you have listed files/ and seen them there; if there is no picture, say why. Do not draw pictures with code.", "--model", "gemini-4-neon-low", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
 brief_via = "file-arg"
 output = "agy-json"
 timeout_secs = 2700
