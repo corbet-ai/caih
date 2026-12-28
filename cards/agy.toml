@@ -194,6 +194,16 @@ brief_via = "file-arg"
 output = "agy-json"
 timeout_secs = 2700
 
+# Pictures: agy's subagent makes them; only the prompt can be set, and the tool names no picture model.
+# Kept after `agy-neon-low`: offers of that model through `agy-cli` take the first launch naming it.
+[[launches]]
+id = "agy-picture"
+maker = "google"
+argv = ["agy", "-p", "Read the brief file {brief_file}. Use the subagent image-generator to make exactly the pictures the brief asks for, with no second try. Copy the files it makes unchanged into the folder files/. Do not draw pictures with code.", "--model", "gemini-4-neon-low", "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "2600s"]
+brief_via = "file-arg"
+output = "agy-json"
+timeout_secs = 2700
+
 [usage]
 tokens = "usage.input_tokens / usage.output_tokens when the harness reports them"
 cost = "none reported by this harness"
