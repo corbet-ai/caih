@@ -2,7 +2,7 @@
 //! no network, no login. Every refusal below also checks the fake never started.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -14,6 +14,25 @@ fn quoted(text: &str) -> String {
 fn quoted_array(items: &[&str]) -> String {
     let items: Vec<String> = items.iter().map(|i| quoted(i)).collect();
     format!("[{}]", items.join(", "))
+}
+
+/// Write an executable script through a child process. If this process held the file open for
+/// writing, a parallel test starting a program at that moment would inherit the open file, and
+/// running the script would fail with "Text file busy".
+fn write_program(path: &Path, script: &str) {
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success());
 }
 
 struct FakeCard {
@@ -111,8 +130,7 @@ impl Scene {
             "#!/bin/sh\ntouch {}\n{body}",
             quoted(&self.marker.to_string_lossy())
         );
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&path, &script);
         path
     }
 
@@ -122,8 +140,7 @@ impl Scene {
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\ndir=$1; shift\ncd \"$dir\" || exit 99\nexec \"$@\"\n",
             quoted(&record.to_string_lossy())
         );
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&path, &script);
         path
     }
 

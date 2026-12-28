@@ -22,7 +22,7 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::cards::{HarnessCard, load_cards};
-use crate::harness::{format_rfc3339_utc, is_rfc3339_utc};
+use crate::time::{format_rfc3339, is_rfc3339_utc};
 
 /// Longest accepted free-text note, in characters.
 pub const NOTE_MAX_CHARS: usize = 120;
@@ -35,7 +35,7 @@ pub fn now_rfc3339() -> Result<String> {
         .duration_since(UNIX_EPOCH)
         .context("system clock is before the Unix epoch")?
         .as_secs();
-    Ok(format_rfc3339_utc(secs))
+    Ok(format_rfc3339(secs))
 }
 
 /// Lifecycle state of a session.

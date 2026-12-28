@@ -76,16 +76,6 @@ fn refused(message: impl Into<String>) -> LaunchError {
 
 type Result<T> = std::result::Result<T, LaunchError>;
 
-fn output_format(name: &str) -> Option<Output> {
-    match name {
-        "text" => Some(Output::Text),
-        "claude-json" => Some(Output::ClaudeJson),
-        "agy-json" => Some(Output::AgyJson),
-        "opencode-json" => Some(Output::OpencodeJson),
-        _ => None,
-    }
-}
-
 /// The placeholder an argument still holds, if any: the name between `{` and `}`.
 fn leftover_placeholder(arg: &str) -> Option<String> {
     let start = arg.find('{')?;
@@ -325,7 +315,7 @@ pub fn run_launch(cards: &[HarnessCard], request: &LaunchRequest) -> Result<Laun
         )));
     }
 
-    let format = output_format(&launch.output).ok_or_else(|| {
+    let format = Output::from_name(&launch.output).ok_or_else(|| {
         refused(format!(
             "launch {:?} of harness {:?} declares unknown output {:?}",
             launch.id, card.harness, launch.output

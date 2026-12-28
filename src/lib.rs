@@ -7,6 +7,7 @@ pub mod harness;
 pub mod launch;
 pub mod proc;
 pub mod sessions;
+pub mod time;
 
 pub use cards::{
     BriefViaCard, CardLaunch, CardOrigin, CardOutput, Confinement, HarnessCard, RemoteTransport,

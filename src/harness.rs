@@ -27,6 +27,19 @@ pub enum Output {
     OpencodeJson,
 }
 
+impl Output {
+    /// Parse a harness output format name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "text" => Some(Self::Text),
+            "claude-json" => Some(Self::ClaudeJson),
+            "agy-json" => Some(Self::AgyJson),
+            "opencode-json" => Some(Self::OpencodeJson),
+            _ => None,
+        }
+    }
+}
+
 /// What the harness reported for a run.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Parsed {
@@ -68,122 +81,6 @@ fn claude_model(v: &Value) -> Option<String> {
         .and_then(|(name, _)| identifier(name))
 }
 
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = (y - era * 400) as u64;
-    let m = u64::from(m);
-    let d = u64::from(d);
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe as i64 - 719_468
-}
-
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    (y, m as u32, d as u32)
-}
-
-fn parse_rfc3339_epoch(s: &str) -> Option<u64> {
-    let s = s.trim();
-    if s.len() < 20 {
-        return None;
-    }
-    let bytes = s.as_bytes();
-    if bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || (bytes[10] != b'T' && bytes[10] != b't')
-        || bytes[13] != b':'
-        || bytes[16] != b':'
-    {
-        return None;
-    }
-    if !bytes[0..4].iter().all(u8::is_ascii_digit)
-        || !bytes[5..7].iter().all(u8::is_ascii_digit)
-        || !bytes[8..10].iter().all(u8::is_ascii_digit)
-        || !bytes[11..13].iter().all(u8::is_ascii_digit)
-        || !bytes[14..16].iter().all(u8::is_ascii_digit)
-        || !bytes[17..19].iter().all(u8::is_ascii_digit)
-    {
-        return None;
-    }
-    let year: i64 = s[0..4].parse().ok()?;
-    let month: u32 = s[5..7].parse().ok()?;
-    let day: u32 = s[8..10].parse().ok()?;
-    let hour: u64 = s[11..13].parse().ok()?;
-    let min: u64 = s[14..16].parse().ok()?;
-    let sec: u64 = s[17..19].parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 59 {
-        return None;
-    }
-    let days = days_from_civil(year, month, day);
-    if civil_from_days(days) != (year, month, day) {
-        return None;
-    }
-    let mut rest = &s[19..];
-    if let Some(after_dot) = rest.strip_prefix('.') {
-        let frac_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
-        if frac_len == 0 {
-            return None;
-        }
-        rest = &after_dot[frac_len..];
-    }
-    let offset_secs: i64 = if rest.eq_ignore_ascii_case("z") {
-        0
-    } else if rest.len() == 6 && (rest.starts_with('+') || rest.starts_with('-')) {
-        let sign = if rest.starts_with('+') { 1 } else { -1 };
-        let rb = rest.as_bytes();
-        if rb[3] != b':'
-            || !rb[1..3].iter().all(u8::is_ascii_digit)
-            || !rb[4..6].iter().all(u8::is_ascii_digit)
-        {
-            return None;
-        }
-        let oh: i64 = rest[1..3].parse().ok()?;
-        let om: i64 = rest[4..6].parse().ok()?;
-        if oh > 23 || om > 59 {
-            return None;
-        }
-        sign * (oh * 3_600 + om * 60)
-    } else {
-        return None;
-    };
-    let local_secs = days
-        .checked_mul(86_400)?
-        .checked_add((hour * 3_600 + min * 60 + sec) as i64)?;
-    let utc_secs = local_secs.checked_sub(offset_secs)?;
-    u64::try_from(utc_secs).ok()
-}
-
-/// Format a UTC epoch in seconds as an RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
-///
-/// Crate-internal: reuses this module's calendar math so epoch conversion lives in one place.
-pub(crate) fn format_rfc3339_utc(epoch: u64) -> String {
-    let days = (epoch / 86_400) as i64;
-    let secs = epoch % 86_400;
-    let (y, m, d) = civil_from_days(days);
-    let (h, mi, s) = (secs / 3_600, (secs % 3_600) / 60, secs % 60);
-    format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
-}
-
-/// Whether `s` is a strict RFC 3339 timestamp in UTC (a `Z` offset, no other zone).
-///
-/// Crate-internal: reuses the same strict parser as the reset-hint readers so timestamp
-/// validation lives in one place. Non-UTC offsets are rejected.
-pub(crate) fn is_rfc3339_utc(s: &str) -> bool {
-    let t = s.trim();
-    (t.ends_with('Z') || t.ends_with('z')) && parse_rfc3339_epoch(t).is_some()
-}
-
 /// Extract numeric `(reset_at_epoch, retry_after_secs)` from raw error text.
 /// Never returns any slice of `text`.
 pub fn extract_reset_hint_from_text(text: &str) -> (Option<u64>, Option<u64>) {
@@ -202,7 +99,7 @@ pub fn extract_reset_hint_from_text(text: &str) -> (Option<u64>, Option<u64>) {
             && tok.len() >= 20
             && tok.as_bytes().get(4) == Some(&b'-')
             && tok.as_bytes().get(7) == Some(&b'-')
-            && let Some(ep) = parse_rfc3339_epoch(tok)
+            && let Some(ep) = crate::time::parse_rfc3339(tok)
         {
             reset_at = Some(ep);
         }
@@ -258,7 +155,7 @@ pub fn extract_reset_hint_from_value(v: &Value) -> (Option<u64>, Option<u64>) {
             if reset_at.is_none()
                 && let Some(s) = map.get(key).and_then(Value::as_str)
             {
-                reset_at = parse_rfc3339_epoch(s);
+                reset_at = crate::time::parse_rfc3339(s);
             }
         }
         for key in ["resets_at_epoch", "reset_epoch"] {
@@ -296,7 +193,7 @@ pub fn extract_reset_hint_from_value(v: &Value) -> (Option<u64>, Option<u64>) {
                             && secs > 0
                         {
                             retry_after = Some(secs);
-                        } else if let Some(ep) = parse_rfc3339_epoch(s)
+                        } else if let Some(ep) = crate::time::parse_rfc3339(s)
                             && reset_at.is_none()
                         {
                             reset_at = Some(ep);
