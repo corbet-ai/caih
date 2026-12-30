@@ -81,6 +81,15 @@ error_kinds! {
     AuthError => "auth_error",
     NetworkError => "network_error",
     HarnessError => "harness_error",
+    /// The provider failed or turned the request down, and nothing closer is known: no model has
+    /// worked on it, so it says nothing about one.
+    ProviderError => "provider_error",
+    /// The answer reached a limit of length and stops in the middle.
+    CutOff => "cut_off",
+    /// A filter of the provider refused the question or the answer.
+    Refused => "refused",
+    /// An answer without a word.
+    Empty => "empty",
     Unparsable => "unparsable",
     GateFailed => "gate_failed",
     GateTimedOut => "gate_timed_out",
@@ -113,6 +122,8 @@ impl<'de> Deserialize<'de> for ErrorKind {
 }
 
 impl ErrorKind {
+    /// True when the kind names the cause. [`ErrorKind::ProviderError`] does not: a closer one
+    /// found elsewhere in the output replaces it.
     pub fn is_specific(self) -> bool {
         matches!(
             self,
@@ -121,6 +132,9 @@ impl ErrorKind {
                 | ErrorKind::QuotaExceeded
                 | ErrorKind::AuthError
                 | ErrorKind::NetworkError
+                | ErrorKind::CutOff
+                | ErrorKind::Refused
+                | ErrorKind::Empty
         )
     }
 
@@ -218,7 +232,8 @@ impl fmt::Display for ErrorInfo {
 /// Map a numeric status/error code to a specific `ErrorKind` when recognized.
 pub fn classify_http_code(code: u64) -> Option<ErrorKind> {
     match code {
-        429 => Some(ErrorKind::RateLimit),
+        // 529 is how Anthropic says "overloaded".
+        429 | 529 => Some(ErrorKind::RateLimit),
         402 => Some(ErrorKind::PaymentRequired),
         401 | 403 => Some(ErrorKind::AuthError),
         _ => None,
@@ -335,11 +350,15 @@ pub fn classify_outcome(out: &Outcome, parsed_error: Option<ErrorInfo>) -> Optio
     if let Some(stdout_kind) = classify_text_kind(&out.stdout) {
         return Some(of_kind(stdout_kind));
     }
-    Some(ErrorInfo {
-        http_status: parsed_error.and_then(|pe| pe.http_status),
-        retry_after_secs: parsed_error.and_then(|pe| pe.retry_after_secs),
-        ..exit_err
-    })
+    // Nothing closer was found. That the provider failed still says more than an exit code.
+    match parsed_error {
+        Some(pe) if pe.kind == ErrorKind::ProviderError => Some(exited(pe)),
+        _ => Some(ErrorInfo {
+            http_status: parsed_error.and_then(|pe| pe.http_status),
+            retry_after_secs: parsed_error.and_then(|pe| pe.retry_after_secs),
+            ..exit_err
+        }),
+    }
 }
 
 #[cfg(test)]

@@ -148,8 +148,8 @@ pub struct HarnessCard {
     pub output: CardOutput,
     pub exit_codes: BTreeMap<String, String>,
     pub origin: CardOrigin,
-    /// Executable launch shapes (`cai run` starts workers only from these). Empty on legacy
-    /// reference-only cards; `cai run` refuses offers whose harness declares no launch.
+    /// Executable launch shapes (`cai` starts workers only from these). Empty on legacy
+    /// reference-only cards; `cai` refuses offers whose harness declares no launch.
     #[serde(default)]
     pub launches: Vec<CardLaunch>,
     /// How tokens and cost are read from this harness's own output; empty = never invented.

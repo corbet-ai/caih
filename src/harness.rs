@@ -326,7 +326,10 @@ pub fn classify_error_value(err: &Value) -> Option<ErrorKind> {
             {
                 return Some(kind);
             }
-            Some(ErrorKind::HarnessError)
+            Some(match http_status(err) {
+                Some(_) => ErrorKind::ProviderError,
+                None => ErrorKind::HarnessError,
+            })
         }
         Value::Array(items) => {
             let mut fallback = None;
@@ -364,6 +367,41 @@ fn extract_error_kind(v: &Value) -> Option<ErrorKind> {
         }
     }
     None
+}
+
+/// The HTTP status a provider failed with, under any of the names harnesses give it: of an error,
+/// of what it holds as `data`, and of the last line of Claude Code.
+fn http_status(v: &Value) -> Option<u16> {
+    const NAMES: [&str; 9] = [
+        "/api_error_status",
+        "/code",
+        "/statusCode",
+        "/status",
+        "/data/statusCode",
+        "/error/code",
+        "/error/statusCode",
+        "/error/status",
+        "/error/data/statusCode",
+    ];
+    NAMES
+        .iter()
+        .filter_map(|name| v.pointer(name)?.as_u64())
+        .find(|status| (400..600).contains(status))
+        .and_then(|status| u16::try_from(status).ok())
+}
+
+/// The kind of an error the provider's answer over HTTP stands for.
+fn kind_of_status(status: u16) -> ErrorKind {
+    classify_http_code(status.into()).unwrap_or(ErrorKind::ProviderError)
+}
+
+/// The kind `caig ask` gives its error, in our own words. Claude Code, which has the same form
+/// of output, has no such field.
+fn kind_from_caig(v: &Value) -> Option<ErrorKind> {
+    let name = v.pointer("/error/type")?;
+    let kind = ErrorKind::deserialize(name).ok()?;
+    let ours = matches!(kind, ErrorKind::ProviderError | ErrorKind::Unsupported);
+    (ours || kind.is_specific()).then_some(kind)
 }
 
 /// Parse `stdout` according to `format`.
@@ -414,10 +452,16 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
             let is_error = v.get("is_error").and_then(Value::as_bool) == Some(true)
                 || subtype.is_some_and(|s| s.starts_with("error_"));
             let (mut reset_at_epoch, mut retry_after_secs) = extract_reset_hint_from_value(&v);
+            let http_status = http_status(&v);
+            // How Claude Code says that no answer came, whatever the reason.
+            let no_answer = v.get("terminal_reason").and_then(Value::as_str) == Some("api_error");
             let error = if is_error {
-                let kind = extract_error_kind(&v)
+                let kind = kind_from_caig(&v)
+                    .or_else(|| extract_error_kind(&v))
                     .or_else(|| subtype.and_then(classify_text_kind))
                     .or_else(|| classify_text_kind(&result))
+                    .or_else(|| http_status.map(kind_of_status))
+                    .or_else(|| no_answer.then_some(ErrorKind::ProviderError))
                     .unwrap_or(ErrorKind::HarnessError);
                 if reset_at_epoch.is_none() || retry_after_secs.is_none() {
                     let (r_ep, r_secs) = extract_reset_hint_from_text(&result);
@@ -431,7 +475,11 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
                 Some(ErrorInfo::new(kind))
             } else {
                 extract_error_kind(&v).map(ErrorInfo::new)
-            };
+            }
+            .map(|error| ErrorInfo {
+                http_status,
+                ..error
+            });
             Parsed {
                 response: result,
                 tokens_in: num(&usage, "input_tokens"),
@@ -476,6 +524,7 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
                 .to_owned();
             let usage = v.get("usage").cloned().unwrap_or(Value::Null);
             let (mut reset_at_epoch, mut retry_after_secs) = extract_reset_hint_from_value(&v);
+            let http_status = http_status(&v);
             let status_error = match v.get("status") {
                 None => None,
                 Some(Value::String(s)) if s == "SUCCESS" => None,
@@ -489,6 +538,7 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
                     extract_error_kind(&v)
                         .or_else(|| n.as_u64().and_then(classify_http_code))
                         .or_else(|| classify_text_kind(&response))
+                        .or_else(|| http_status.map(kind_of_status))
                         .unwrap_or(ErrorKind::HarnessError),
                 ),
                 Some(other) => Some(
@@ -511,7 +561,11 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
                 Some(ErrorInfo::new(kind))
             } else {
                 extract_error_kind(&v).map(ErrorInfo::new)
-            };
+            }
+            .map(|error| ErrorInfo {
+                http_status,
+                ..error
+            });
             Parsed {
                 response,
                 tokens_in: num(&usage, "input_tokens"),
@@ -571,7 +625,10 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
                 if let Some(kind) = extract_error_kind(&v)
                     && error.is_none_or(|e| !e.kind.is_specific() && kind.is_specific())
                 {
-                    error = Some(ErrorInfo::new(kind));
+                    error = Some(ErrorInfo {
+                        http_status: http_status(&v),
+                        ..ErrorInfo::new(kind)
+                    });
                 }
                 if reset_at_epoch.is_none() || retry_after_secs.is_none() {
                     let (r_ep, r_secs) = extract_reset_hint_from_value(&v);
@@ -631,6 +688,16 @@ pub fn parse(format: Output, stdout: &str) -> Parsed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::classify_outcome;
+    use crate::proc::Outcome;
+
+    /// An error with the number the provider answered with.
+    fn over_http(kind: ErrorKind, status: u16) -> Option<ErrorInfo> {
+        Some(ErrorInfo {
+            http_status: Some(status),
+            ..ErrorInfo::new(kind)
+        })
+    }
 
     #[test]
     fn what_ran_is_read_from_the_output() {
@@ -689,10 +756,10 @@ mod tests {
             Output::ClaudeJson,
             r#"{"error":{"code":429,"type":"rate_limit_error","message":"Bearer sk-leak999999999"}}"#,
         );
-        assert_eq!(p.error, Some(ErrorInfo::new(ErrorKind::RateLimit)));
+        assert_eq!(p.error, over_http(ErrorKind::RateLimit, 429));
 
         let p2 = parse(Output::AgyJson, r#"{"error":{"code":429}}"#);
-        assert_eq!(p2.error, Some(ErrorInfo::new(ErrorKind::RateLimit)));
+        assert_eq!(p2.error, over_http(ErrorKind::RateLimit, 429));
     }
 
     #[test]
@@ -818,7 +885,7 @@ mod tests {
     fn opencode_json_prefers_specific_error_over_earlier_generic() {
         let events = "{\"error\":\"oops\"}\n{\"error\":{\"code\":429}}\n";
         let p = parse(Output::OpencodeJson, events);
-        assert_eq!(p.error, Some(ErrorInfo::new(ErrorKind::RateLimit)));
+        assert_eq!(p.error, over_http(ErrorKind::RateLimit, 429));
     }
 
     #[test]
@@ -846,11 +913,11 @@ mod tests {
     fn agy_json_non_string_status_is_error() {
         assert_eq!(
             parse(Output::AgyJson, r#"{"status":500}"#).error,
-            Some(ErrorInfo::new(ErrorKind::HarnessError))
+            over_http(ErrorKind::ProviderError, 500)
         );
         assert_eq!(
             parse(Output::AgyJson, r#"{"status":429}"#).error,
-            Some(ErrorInfo::new(ErrorKind::RateLimit))
+            over_http(ErrorKind::RateLimit, 429)
         );
         assert_eq!(
             parse(Output::AgyJson, r#"{"status":false}"#).error,
@@ -860,6 +927,117 @@ mod tests {
             parse(Output::AgyJson, r#"{"status":null}"#).error,
             Some(ErrorInfo::new(ErrorKind::HarnessError))
         );
+    }
+
+    /// What the last line of a failed run says, as the journal keeps it.
+    fn kept(format: Output, stdout: &str) -> (String, Option<u16>) {
+        let out = Outcome {
+            code: Some(1),
+            stdout: stdout.to_owned(),
+            stderr: String::new(),
+            timed_out: false,
+            seconds: 1.0,
+        };
+        let error = classify_outcome(&out, parse(format, stdout).error).unwrap();
+        (error.kind.as_str().to_owned(), error.http_status)
+    }
+
+    /// The lines are those of Claude Code 2.1.354 in front of a server that fails, shortened.
+    #[test]
+    fn a_failure_of_the_provider_is_told_from_one_of_the_harness() {
+        let line = |status: &str, words: &str| {
+            format!(
+                r#"{{"type":"result","subtype":"success","is_error":true,"api_error_status":{status},"result":"{words}","terminal_reason":"api_error"}}"#
+            )
+        };
+        for (status, words, kind) in [
+            (
+                "503",
+                "API Error: 503 no. This is a server-side issue",
+                "provider_error",
+            ),
+            (
+                "404",
+                "There's an issue with the selected model (m).",
+                "provider_error",
+            ),
+            (
+                "529",
+                "API Error: 529 no. This is a server-side issue",
+                "rate_limit",
+            ),
+            (
+                "400",
+                "API Error: 400 your quota is used up",
+                "quota_exceeded",
+            ),
+            (
+                "null",
+                "API Error: Connection refused (ECONNREFUSED)",
+                "network_error",
+            ),
+            ("null", "API Error: something new", "provider_error"),
+        ] {
+            let status_kept = status.parse().ok();
+            assert_eq!(
+                kept(Output::ClaudeJson, &line(status, words)),
+                (kind.to_owned(), status_kept),
+                "{status} {words}"
+            );
+        }
+        // It gave up by itself: nobody else is to blame.
+        let turns = r#"{"type":"result","subtype":"error_max_turns","is_error":true}"#;
+        assert_eq!(kept(Output::ClaudeJson, turns).0, "non_zero_exit");
+        let opencode = r#"{"type":"error","error":{"name":"APIError","data":{"message":"no","statusCode":502}}}"#;
+        let (kind, status) = kept(Output::OpencodeJson, opencode);
+        assert_eq!((kind.as_str(), status), ("provider_error", Some(502)));
+    }
+
+    /// `caig ask` names the kind itself, in the words of [`ErrorKind`].
+    #[test]
+    fn the_reason_caig_gives_is_kept() {
+        let line = |kind: &str, code: &str, words: &str| {
+            format!(
+                r#"{{"type":"result","subtype":"error","is_error":true,"result":"","error":{{"type":"{kind}","code":{code},"message":"{words}"}}}}"#
+            )
+        };
+        for (kind, code, words, want) in [
+            (
+                "cut_off",
+                "null",
+                "the answer was cut off before its end",
+                "cut_off",
+            ),
+            (
+                "refused",
+                "null",
+                "a filter of the provider refused it",
+                "refused",
+            ),
+            ("empty", "null", "the answer came without a word", "empty"),
+            ("unsupported", "null", "not sent", "unsupported"),
+            (
+                "rate_limit",
+                "429",
+                "too many requests for now",
+                "rate_limit",
+            ),
+            (
+                "harness_error",
+                "502",
+                "the provider failed",
+                "provider_error",
+            ),
+            (
+                "provider_error",
+                "null",
+                "the provider failed",
+                "provider_error",
+            ),
+        ] {
+            let got = kept(Output::ClaudeJson, &line(kind, code, words));
+            assert_eq!(got, (want.to_owned(), code.parse().ok()), "{kind}");
+        }
     }
 
     #[test]
