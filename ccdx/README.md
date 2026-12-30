@@ -2,7 +2,7 @@
 
 Codex is started with `caih run`, from its card `cards/codex.toml`. There is
 no starter program of its own; what a Codex run needs beyond the card is the
-login file below, shown to the cage without its refresh token.
+login file below, shown to the cage with an empty refresh token.
 
 ## Starting a run
 
@@ -28,8 +28,9 @@ and never for builds.
 
 Codex signs in with `~/.codex/auth.json`. Its refresh token works only once,
 so a run in the cage must never hold it: the settings file copies the login
-file without `.tokens.refresh_token` into a folder of its own, shows the copy
-read-only and hands the folder in as `CODEX_HOME`. Install the example
+file with an empty `.tokens.refresh_token` into a folder of its own, shows the copy
+read-only and hands the folder in as `CODEX_HOME`. (Without the field Codex refuses
+the file.) Install the example
 [`cage.sh`](cage.sh) as `~/.config/caih/cage/codex.sh` (or
 `$XDG_CONFIG_HOME/caih/cage/codex.sh`).
 

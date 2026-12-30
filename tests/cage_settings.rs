@@ -35,7 +35,7 @@ printf 'codex_home=%s\n' "${CODEX_HOME:-}"
 }
 
 #[test]
-fn codex_cage_copy_has_no_refresh_token_and_mode_0600() {
+fn codex_cage_copy_has_an_empty_refresh_token_and_mode_0600() {
     let Some(script) = repo_file("ccdx/test-cage.sh") else {
         return;
     };
@@ -48,7 +48,7 @@ fn codex_cage_copy_has_no_refresh_token_and_mode_0600() {
         String::from_utf8_lossy(&out.stderr)
     );
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("no refresh token"), "{text}");
+    assert!(text.contains("an empty refresh token"), "{text}");
     assert!(text.contains("0600"), "{text}");
 }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Offline test of ccdx/cage.sh with a fake home: the copy handed to the cage
-# must carry no refresh token, and must be mode 0600 in a folder of mode 0700.
+# must carry an empty refresh token, and must be mode 0600 in a folder of mode 0700.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 for need in python3 stat; do command -v "$need" >/dev/null || { echo "SKIP: no $need"; exit 0; }; done
@@ -37,9 +37,9 @@ import json, sys
 copy = json.load(open(sys.argv[1], encoding="utf-8"))
 original = json.load(open(sys.argv[2], encoding="utf-8"))
 assert copy["tokens"]["access_token"] == "keep-this", copy
-assert "refresh_token" not in copy["tokens"], "refresh token is in the copy"
+assert copy["tokens"]["refresh_token"] == "", "the field has to be there, and empty"
 assert copy["tokens"]["id_token"] == "also-keep", copy
 assert copy["label"] == "fake", copy
 assert original["tokens"]["refresh_token"] == "drop-this", "the original login file changed"
 PY
-echo "ok: codex cage copy has no refresh token, modes 0700/0600"
+echo "ok: codex cage copy has an empty refresh token, modes 0700/0600"
