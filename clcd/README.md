@@ -57,7 +57,9 @@ The file is a shell file; write `: "${NAME:=value}"` so that the environment win
 | `CLAUDE_GO_USAGE_URL` | `claude-go`: where the plan is read |
 | `CLAUDE_FREE_MODELSCOPE_KEY` | `claude-free --provider modelscope` |
 | `CLAUDE_FREE_LONGCAT_KEY`, `CLAUDE_FREE_LONGCAT_URL` | `claude-free --provider longcat` |
-| `FLA_BASE_URL`, `CLAUDE_FLA_EMAIL`, `CLAUDE_FLA_PASSWORD` | `claude-fla`: the pool and its admin login |
+| `FLA_BASE_URL` | `claude-fla`: the address of the pool |
+| `CLAUDE_FLA_KEY` | `claude-fla`: the pool's key for models. In a cage hand in this and never the login |
+| `CLAUDE_FLA_EMAIL`, `CLAUDE_FLA_PASSWORD` | `claude-fla`: the pool's admin login, asked for only where no key is set |
 
     : "${CLAUDE_GO_KEY_COMMAND:=pass show opencode-go}"
 

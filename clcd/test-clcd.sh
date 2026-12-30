@@ -35,6 +35,18 @@ check exit-and-models test "$rc:$out" = "0:m-one"
 check no-secret-in-arguments bash -c '! grep -qE "tok-|key-made-up|pw-made-up" "$1"' _ "$root/args"
 check token-header-on-stdin grep -qF 'header = "authorization: Bearer tok-\"q\\x"' "$root/config"
 check key-header-on-stdin grep -qF 'header = "authorization: Bearer key-made-up"' "$root/config"
+# With the pool's own key at hand nobody logs in, and the admin's password is not even asked for.
+rm -f "$root/args" "$root/config"
+out=$(env -i PATH="$root/bin:$PATH" HOME="$root/home" STUB="$root" FLA_BASE_URL=http://pool.invalid \
+  CLAUDE_FLA_KEY=fla-made-up "$here/claude-fla" models; echo "rc $?")
+check ready-key-lists-the-models test "$out" = "m-one
+rc 0"
+check ready-key-needs-no-login bash -c '! grep -q "auth/login\|api-key" "$1"' _ "$root/args"
+check ready-key-stays-off-the-arguments bash -c '! grep -q fla-made-up "$1" && grep -q fla-made-up "$2"' _ "$root/args" "$root/config"
+# A key command that fails is an error: a login nobody asked for would be a surprise.
+out=$(env -i PATH="$root/bin:$PATH" HOME="$root/home" STUB="$root" FLA_BASE_URL=http://pool.invalid \
+  CLAUDE_FLA_KEY_COMMAND=false CLAUDE_FLA_EMAIL=a@example.invalid CLAUDE_FLA_PASSWORD=pw-made-up "$here/claude-fla" models 2>&1; echo "rc $?")
+check failing-key-command-is-no-login bash -c 'case $1 in *"neither CLAUDE_FLA_KEY"*"rc 2") exit 0 ;; esac; exit 1' _ "$out"
 go() { env -i PATH="$root/bin:$PATH" HOME="$root/home" STUB="$root" CLAUDE_GO_KEY=go-made-up CLAUDE_GO_USAGE_URL="$1" "$here/claude-go" usage 2>/dev/null; }
 reply 25 60 10 rate-limited
 check usage-is-what-is-left test "$(go http://x.invalid/ok/usage)" = "$(printf 'OpenCode Go\t5 hour\t75%%\t2030-01-01T00:00:00.000Z\nOpenCode Go\tweekly\t0%%\t\nOpenCode Go\tmonthly\t90%%\t')"

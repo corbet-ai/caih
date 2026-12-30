@@ -43,8 +43,10 @@ def tries(what, family, address, want_errno=None):
             print(f"unexpected-{what}-errno-{e.errno}")
 tries("loopback", socket.AF_INET, ("127.0.0.1", int(sys.argv[1])))
 tries("abstract-socket", socket.AF_UNIX, chr(0) + sys.argv[2])
-tries("private-network", socket.AF_INET, ("192.168.0.1", 80), errno.ENETUNREACH)
+tries("private-network", socket.AF_INET, ("192.168.0.1", 80), errno.EHOSTUNREACH)
 PY
+# The error number alone could also be the answer of a router further on: the route itself has to refuse.
+ip -4 route get 192.168.0.1 2>&1 | grep -q "No route to host" && echo no-route-to-private-network
 ip -4 route | grep -q '^default' && echo way-out
 touch "$T/job/ran"
 exit 7
@@ -78,7 +80,7 @@ cage() { env -u XDG_CONFIG_HOME -u CAGE_DIR HOME="$t/home" SECRET_TOKEN=made-up 
 out=$(cage "$t/job" "$t/home/tools/probe" one "two words" 2>&1); check exit-status "$?" 7
 has directory-and-arguments "pwd=$t/job args=one two words"
 has only-named-variables "secret=none key=made-up-key"
-for l in job-writable login-writable note-read-only tool-read-only etc-read-only cannot-stop-others own-proc-works closed-loopback closed-abstract-socket closed-private-network way-out; do has "$l" "$l"; done
+for l in job-writable login-writable note-read-only tool-read-only etc-read-only cannot-stop-others own-proc-works closed-loopback closed-abstract-socket closed-private-network no-route-to-private-network way-out; do has "$l" "$l"; done
 check nothing-leaks "$(grep -c LEAK <<<"$out")" 0
 check outside-still-runs "$(kill -0 "$outside" && echo yes)" yes
 check answer-kept "$(cat "$t/job/answer")" answer
@@ -148,4 +150,25 @@ printf '#!/usr/bin/env bash\n[ -r "$HOME/tools/probe" ] && exit 7; exit 6\n' > "
 printf 'program="$HOME/tools/athome"; see=("$HOME/tools")\n' > "$t/home/.config/caih/cage/athome.sh"
 check home-through-a-link "$(env -u XDG_CONFIG_HOME -u CAGE_DIR HOME="$t/home-link" "$here/cage" "$t/job" athome >/dev/null 2>&1; echo $?)" 7
 check missing-path "$(cage "$t/job" "$t/home/tools/probe" >/dev/null 2>&1; echo $?)" 125
+# What it can start, and why it did not: a caller must be able to tell a refusal from a harness that failed.
+check list-of-harnesses "$(cage --list | grep -vx dial | sort | paste -sd' ')" "athome loop probe"
+check list-without-settings "$(CAGE_DIR="$t/nowhere" HOME="$t/home" "$here/cage" --list; echo $?)" 0
+why() { rm -f "$t/why"; CAGE_REFUSAL="$t/why" cage "$t/job" "$@" >/dev/null 2>&1; echo "$? $(cat "$t/why" 2>/dev/null)"; }
+settings=$t/home/.config/caih/cage
+check why-no-settings "$(why unknown)" "125 no settings for unknown ($settings/unknown.sh)"
+check why-missing-path "$(why probe)" "125 see: no such path: $t/home/not-there"
+printf 'program=%q; false; see=()\n' "$t/home/tools/probe" > "$settings/broken.sh"
+check why-failed-settings "$(why broken)" "1 the settings or the preparation failed (status 1)"
+# The harness knows neither the variable nor the file, and its own 125 with our words on stderr is no refusal.
+printf '#!/usr/bin/env bash\necho "cage: made up" >&2; [ -z "${CAGE_REFUSAL:-}" ] || echo seen > "%s"; exit 125\n' "$t/job/seen" > "$t/home/tools/fake"; chmod +x "$t/home/tools/fake"
+printf 'program=%q; see=(%q)\n' "$t/home/tools/fake" "$t/home/tools" > "$settings/fake.sh"
+check harness-cannot-refuse "$(why fake)$([ -e "$t/job/seen" ] && echo seen)" "125 "
+printf '#!/bin/sh\nexit 1\n' > "$t/fake/pasta"
+check why-no-network "$(PATH="$t/fake:$PATH" why loop | cut -c1-32)" "125 no network for the cage: Com"
+# One private address opened: that one has a way, its neighbour has none. This machine cannot be named.
+printf '#!/usr/bin/env bash\nfor a in 192.168.0.1 192.168.0.2; do ip -4 route get "$a" >/dev/null 2>&1 && echo "way-$a" || echo "closed-$a"; done\n' > "$t/home/tools/ways"; chmod +x "$t/home/tools/ways"
+printf 'program=%q; see=(%q); reach=(192.168.0.1)\n' "$t/home/tools/ways" "$t/home/tools" > "$settings/ways.sh"
+check one-address-opened "$(cage "$t/job" ways 2>/dev/null | paste -sd' ')" "way-192.168.0.1 closed-192.168.0.2"
+printf 'program=%q; see=(%q); reach=(%q)\n' "$t/home/tools/ways" "$t/home/tools" "$main" > "$settings/ways.sh"
+check why-reach-this-machine "$(why ways)" "125 no network for the cage: reach names this machine: $main"
 exit $fails

@@ -1,6 +1,7 @@
 # cage: run one harness locked in
 
     cage DIR HARNESS [ARGUMENT...]
+    cage --list                       # the harnesses it has settings for, one per line; starts nothing
 
 The harness can write `DIR` and nothing else that lasts. The system is read-only; the home
 directory, `/tmp` and `/run` are empty but for the name service; of the caller's variables only
@@ -9,6 +10,10 @@ leads to the internet: nothing on this machine and no private network can be rea
 network cannot be made, the harness does not start. The exit status is that of the harness; 125 and
 127 mostly come from the cage itself. Linux on x86_64 or aarch64, needs `bwrap`, `pasta`, `python3`,
 `ip` and `nsenter`.
+
+To know for sure whether the harness was started, name a file outside `DIR` in the variable `CAGE_REFUSAL`. When it was
+not started, the reason is written there; otherwise the file is not touched. The harness sees neither the variable nor
+the file, so it cannot pass its own failure off as a refusal.
 
 What a harness needs beyond that stands in `~/.config/caih/cage/<harness>.sh` (`XDG_CONFIG_HOME`
 counts, `CAGE_DIR` names another folder), a shell file that runs outside the cage. A harness without one is refused.
@@ -19,6 +24,7 @@ counts, `CAGE_DIR` names another folder), a shell file that runs outside the cag
     pass=(TOOL_KEY)                   # variables handed in
     TOOL_KEY=$(pass show tool)
     lan=1                             # only when it must reach a private network
+    reach=(models.example.internal)   # better: these hosts of a private network, and nothing else of it
 
 `DIR` must be an existing absolute path made for this one job. The cage refuses one that holds, or holds a link to, anything it
 relies on (its settings, its programs, a shown path).

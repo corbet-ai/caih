@@ -1,4 +1,4 @@
-"""start.py SHELL LAN NAMES BWRAP-ARGUMENT...: the last step of `cage`. Starts bwrap with an empty network and a gate in front
+"""start.py SHELL LAN REACH NAMES BWRAP-ARGUMENT...: the last step of `cage`. Starts bwrap with an empty network and a gate in front
 of the harness, connects that network to the internet from outside, and only then opens the gate. Exits like the harness."""
 import ctypes
 import fcntl
@@ -7,6 +7,7 @@ import json
 import os
 import platform
 import signal
+import socket
 import subprocess
 import sys
 
@@ -19,8 +20,15 @@ GATE = 'IFS= read -r word <&"$0" && [ "$word" = go ] || exit 125; eval "exec $0<
 KEYCTL = {"x86_64": 250, "aarch64": 219}  # number of the system call
 
 
+opened = False  # the gate: from then on the harness runs, and what goes wrong is no refusal any more
+
+
 def refuse(why):
+    """Say why nothing was started, also in the file the caller named (see `cage`)."""
     print(f"cage: {why}", file=sys.stderr)
+    if os.environ.get("CAGE_REFUSAL"):
+        with open(os.environ["CAGE_REFUSAL"], "w", encoding="utf-8") as told:
+            print(why, file=told)
     sys.exit(125)
 
 
@@ -50,7 +58,12 @@ def resolver():
     refuse("no IPv4 name server found")
 
 
-def connect(pid, lan):
+def addresses(host):
+    """The IPv4 addresses of a host that `reach` names. A name that is none ends the start: nothing is opened by guess."""
+    return sorted({found[4][0] for found in socket.getaddrinfo(host, None, socket.AF_INET)})
+
+
+def connect(pid, lan, reach):
     """IPv4 only: a private network has public IPv6 addresses too, which no list of ranges would name."""
     network = f"/proc/{pid}/ns/net"
     held = os.open(network, os.O_RDONLY)
@@ -72,9 +85,9 @@ def connect(pid, lan):
     ip("route", "add", DNS + "/32", *way)
     # pasta connects from this machine: every address of it is closed one by one, public ones too.
     here = subprocess.run(["ip", "-4", "-j", "addr"], check=True, **{**quiet, "stdout": subprocess.PIPE}).stdout
-    for link in json.loads(here):
-        for a in link.get("addr_info", []):
-            ip("route", "replace", "unreachable", a["local"] + "/32")
+    own = {a["local"] for link in json.loads(here) for a in link.get("addr_info", [])}
+    for address in own:
+        ip("route", "replace", "unreachable", address + "/32")
     if lan:
         return
     for r in routes:
@@ -82,10 +95,17 @@ def connect(pid, lan):
             ip("route", "del", r["dst"], "dev", r["dev"])
     for net in PRIVATE:
         ip("route", "add", "unreachable", net)
+    # One address each, which wins over its closed network. The rest of that network stays closed.
+    for host in reach:
+        for address in addresses(host):
+            if address in own or ipaddress.ip_address(address).is_loopback:
+                raise ValueError(f"reach names this machine: {host}")
+            ip("route", "replace", address + "/32", *way)
 
 
 def main():
-    shell, lan, names, args = sys.argv[1], sys.argv[2] == "1", sys.argv[3].split(), sys.argv[4:]
+    global opened
+    shell, lan, reach, names, args = sys.argv[1], sys.argv[2] == "1", sys.argv[3].split(), sys.argv[4].split(), sys.argv[5:]
     new_keyring()
     info, info_child = os.pipe()
     go_child, go = os.pipe()
@@ -112,12 +132,13 @@ def main():
         text += part
     inner = json.loads(text)["child-pid"]
     try:
-        connect(inner, lan)
+        connect(inner, lan, reach)
     except (subprocess.CalledProcessError, StopIteration, OSError, ValueError, KeyError) as e:
         os.close(go)  # the gate reads the end of the pipe and leaves; nothing of the harness has run
         child.wait()
         said = getattr(e, "stderr", None) or b""
         refuse(f"no network for the cage: {said.decode(errors='replace').strip() or e}")
+    opened = True
     try:
         os.write(go, b"go\n")
     except BrokenPipeError:
@@ -127,4 +148,9 @@ def main():
     sys.exit(status if status >= 0 else 128 - status)
 
 
-main()
+try:
+    main()
+except Exception as e:  # a fault of ours before the gate opened must not look like a harness that failed
+    if opened:
+        raise
+    refuse(f"{type(e).__name__}: {e}")

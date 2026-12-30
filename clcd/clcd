@@ -79,13 +79,19 @@ case $me in
   claude-fla)
     url=$(need FLA_BASE_URL) || exit 2
     curl -fs -m 5 "$url/api/ping" >/dev/null || die "$url not reachable" 1
-    email=$(need CLAUDE_FLA_EMAIL) || exit 2
-    password=$(need CLAUDE_FLA_PASSWORD) || exit 2
-    token=$(FLA_E=$email FLA_P=$password python3 -I -c 'import json,os; print(json.dumps({"email":os.environ["FLA_E"],"password":os.environ["FLA_P"]}))' \
-      | curl -fs -m 15 -H 'content-type: application/json' --data @- "$url/api/auth/login" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d.get("token") or d.get("access_token") or "")')
-    [ -n "$token" ] || die "login failed"
-    key=$(bearer "$token" | curl -K - -fs -m 15 "$url/api/settings/api-key" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d.get("apiKey") or d.get("api_key") or d.get("key") or "")')
-    unset token email password
+    # The pool's own key is enough. Its admin login, which prints that key, opens far more: whoever locks a worker in
+    # hands in the key and keeps the login outside.
+    if [ -n "${CLAUDE_FLA_KEY:-}${CLAUDE_FLA_KEY_COMMAND:-}" ]; then
+      key=$(need CLAUDE_FLA_KEY) || exit 2
+    else
+      email=$(need CLAUDE_FLA_EMAIL) || exit 2
+      password=$(need CLAUDE_FLA_PASSWORD) || exit 2
+      token=$(FLA_E=$email FLA_P=$password python3 -I -c 'import json,os; print(json.dumps({"email":os.environ["FLA_E"],"password":os.environ["FLA_P"]}))' \
+        | curl -fs -m 15 -H 'content-type: application/json' --data @- "$url/api/auth/login" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d.get("token") or d.get("access_token") or "")')
+      [ -n "$token" ] || die "login failed"
+      key=$(bearer "$token" | curl -K - -fs -m 15 "$url/api/settings/api-key" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d.get("apiKey") or d.get("api_key") or d.get("key") or "")')
+      unset token email password
+    fi
     cfg=$home/$name ;;
 esac
 [ -n "$key" ] && [ -n "$url" ] || die "empty key or address"
@@ -196,7 +202,7 @@ export ANTHROPIC_BASE_URL=$url
 export ANTHROPIC_AUTH_TOKEN=$key
 unset ANTHROPIC_API_KEY key
 # The variables the keys came from do not reach the worker.
-for v in CLAUDE_GO_KEY CLAUDE_FREE_MODELSCOPE_KEY CLAUDE_FREE_LONGCAT_KEY CLAUDE_FLA_EMAIL CLAUDE_FLA_PASSWORD; do
+for v in CLAUDE_GO_KEY CLAUDE_FREE_MODELSCOPE_KEY CLAUDE_FREE_LONGCAT_KEY CLAUDE_FLA_KEY CLAUDE_FLA_EMAIL CLAUDE_FLA_PASSWORD; do
   unset "$v" "${v}_COMMAND"
 done
 export ANTHROPIC_MODEL=$model ANTHROPIC_DEFAULT_OPUS_MODEL=$model ANTHROPIC_DEFAULT_SONNET_MODEL=$model ANTHROPIC_DEFAULT_HAIKU_MODEL=$model

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # cage DIR HARNESS [ARGUMENT...]: run one harness so that it can write DIR and nothing else that lasts.
+# cage --list: the harnesses there are settings for, one name per line. Starts nothing.
 #
 # Inside, the system is read-only, the home directory, /tmp and /run are empty, no variable of the caller is left but
 # the few named below, and the network leads to the internet only: not to this machine, not to private networks.
@@ -11,11 +12,25 @@
 #   write=(PATH...)    shown writable: what the harness must keep, such as its login. Name a file, not a tree.
 #   pass=(NAME...)     variables that are handed in, such as the one key this harness needs
 #   lan=1              private networks are reachable too; this machine is not
+#   reach=(HOST...)    without lan: these hosts of a private network, by name or IPv4 address, and no other of it
 #
 # A harness without such a file is refused. HARNESS may be given as a path, but only as that of the same program.
+#
+# CAGE_REFUSAL=FILE, a file outside DIR: when the harness was not started, the reason is written there. The exit status
+# alone cannot tell (a harness may end with 125 itself), and neither can stderr (a harness may write "cage: " too). The
+# harness sees neither the variable nor the file, so what stands there is the cage's word.
 set -euo pipefail
-die() { echo "cage: $1" >&2; exit "${2:-125}"; }
-[ $# -ge 2 ] || die "usage: cage DIR HARNESS [ARGUMENT...]"
+tell() { told=1; [ -z "${CAGE_REFUSAL:-}" ] || printf '%s\n' "$1" > "$CAGE_REFUSAL"; }
+die() { echo "cage: $1" >&2; tell "$1"; exit "${2:-125}"; }
+# Settings that fail end this script without a word of ours: that is a refusal too. After `exec` below there is no trap.
+told=''; trap 'status=$?; [ -n "$told" ] || tell "the settings or the preparation failed (status $status)"' EXIT
+settings=${CAGE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/caih/cage}
+if [ "$*" = --list ]; then
+  told=1
+  for f in "$settings"/*.sh; do if [ -f "$f" ]; then f=${f##*/}; echo "${f%.sh}"; fi; done
+  exit 0
+fi
+[ $# -ge 2 ] || die "usage: cage DIR HARNESS [ARGUMENT...], or cage --list"
 dir=$1; harness=$2; shift 2
 # Programs are looked up in absolute directories only, here and inside.
 IFS=: read -ra path <<<"$PATH"; PATH=''
@@ -65,10 +80,9 @@ case $dir in /tmp | /var | /var/tmp) die "DIR is shared by everyone: $dir" ;; es
 
 name=${harness##*/}
 [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "not a harness name: $name"
-settings=${CAGE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/caih/cage}
 apart "the settings of the cage" "$settings/$name.sh" "$settings"
 [ -f "$settings/$name.sh" ] || die "no settings for $name ($settings/$name.sh)"
-program=''; see=(); write=(); pass=(); lan=''
+program=''; see=(); write=(); pass=(); lan=''; reach=()
 # shellcheck source=/dev/null
 . "$settings/$name.sh"
 [ -n "$program" ] || program=$(type -P -- "$name") || die "no such harness: $name" 127
@@ -91,4 +105,4 @@ for p in "${see[@]}"; do [ -e "$p" ] || die "see: no such path: $p"; apart "a pa
 for p in "${write[@]}"; do [ -e "$p" ] || die "write: no such path: $p"; apart "a path of write" "$p"; args+=(--bind "$p" "$p"); done
 args+=(--bind "$dir" "$dir" --chdir "$dir")
 for v in "${pass[@]}"; do [ -n "${!v:-}" ] || die "pass: $v has no value"; export "${v?}"; done
-exec python3 -I "$here/start.py" "$shell" "${lan:-0}" "PATH HOME LANG LC_ALL TZ TERM ${pass[*]}" "${args[@]}" -- "$program" "$@"
+exec python3 -I "$here/start.py" "$shell" "${lan:-0}" "${reach[*]}" "PATH HOME LANG LC_ALL TZ TERM ${pass[*]}" "${args[@]}" -- "$program" "$@"
