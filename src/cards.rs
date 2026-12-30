@@ -272,6 +272,7 @@ const EMBEDDED_CARDS: &[(&str, &str)] = &[
     ("claude-fla", include_str!("../cards/claude-fla.toml")),
     ("claude-free", include_str!("../cards/claude-free.toml")),
     ("claude-go", include_str!("../cards/claude-go.toml")),
+    ("claude-local", include_str!("../cards/claude-local.toml")),
     (
         "claude-notebook",
         include_str!("../cards/claude-notebook.toml"),

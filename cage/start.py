@@ -1,5 +1,6 @@
-"""start.py SHELL LAN REACH NAMES BWRAP-ARGUMENT...: the last step of `cage`. Starts bwrap with an empty network and a gate in front
-of the harness, connects that network to the internet from outside, and only then opens the gate. Exits like the harness."""
+"""start.py SHELL LEADS REACH NAMES BWRAP-ARGUMENT...: the last step of `cage`. Starts bwrap with an empty network and a gate in front
+of the harness, connects that network from outside, and only then opens the gate. Exits like the harness. LEADS says where to:
+`internet`, `lan` (private networks too) or `only` (the hosts of REACH and nothing else)."""
 import ctypes
 import fcntl
 import ipaddress
@@ -63,7 +64,13 @@ def addresses(host):
     return sorted({found[4][0] for found in socket.getaddrinfo(host, None, socket.AF_INET)})
 
 
-def connect(pid, lan, reach):
+def names(hosts):
+    """The file /etc/hosts for a cage without a name service: what `reach` names, and nothing else, has an address."""
+    lines = ["127.0.0.1 localhost"] + [f"{a} {host}" for host, found in hosts.items() for a in found if a != host]
+    return "\n".join(lines) + "\n"
+
+
+def connect(pid, leads, hosts):
     """IPv4 only: a private network has public IPv6 addresses too, which no list of ranges would name."""
     network = f"/proc/{pid}/ns/net"
     held = os.open(network, os.O_RDONLY)
@@ -82,13 +89,14 @@ def connect(pid, lan, reach):
     default = next(r for r in routes if r["dst"] == "default")
     way = ["dev", default["dev"]] + (["via", default["gateway"], "onlink"] if "gateway" in default else [])
     ip("route", "replace", "default", *way)
-    ip("route", "add", DNS + "/32", *way)
+    if leads != "only":  # a question to a name service could carry out what was read, word by word
+        ip("route", "add", DNS + "/32", *way)
     # pasta connects from this machine: every address of it is closed one by one, public ones too.
     here = subprocess.run(["ip", "-4", "-j", "addr"], check=True, **{**quiet, "stdout": subprocess.PIPE}).stdout
     own = {a["local"] for link in json.loads(here) for a in link.get("addr_info", [])}
     for address in own:
         ip("route", "replace", "unreachable", address + "/32")
-    if lan:
+    if leads == "lan":
         return
     for r in routes:
         if r["dst"] != "default":
@@ -96,32 +104,45 @@ def connect(pid, lan, reach):
     for net in PRIVATE:
         ip("route", "add", "unreachable", net)
     # One address each, which wins over its closed network. The rest of that network stays closed.
-    for host in reach:
-        for address in addresses(host):
+    for host, found in hosts.items():
+        for address in found:
             if address in own or ipaddress.ip_address(address).is_loopback:
                 raise ValueError(f"reach names this machine: {host}")
             ip("route", "replace", address + "/32", *way)
+    if leads == "only":
+        ip("route", "del", "default")
+        ip("route", "add", "unreachable", "default")
 
 
 def main():
     global opened
-    shell, lan, reach, names, args = sys.argv[1], sys.argv[2] == "1", sys.argv[3].split(), sys.argv[4].split(), sys.argv[5:]
+    shell, leads, reach, passed, args = sys.argv[1], sys.argv[2], sys.argv[3].split(), sys.argv[4].split(), sys.argv[5:]
     new_keyring()
+    # Before anything starts, and once: the file of names and the routes must speak of the same addresses.
+    try:
+        hosts = {host: addresses(host) for host in reach}
+    except OSError as e:
+        refuse(f"no network for the cage: a host of reach has no address: {e}")
     info, info_child = os.pipe()
     go_child, go = os.pipe()
-    dns = os.memfd_create("resolv.conf")
-    os.write(dns, f"nameserver {DNS}\n".encode())
-    os.lseek(dns, 0, os.SEEK_SET)
-    target = os.path.realpath("/etc/resolv.conf")
+    files = {"/etc/resolv.conf": f"nameserver {DNS}\n"}
+    if leads == "only":
+        files["/etc/hosts"] = names(hosts)
+    shown, held = [], []
+    for path, text in files.items():
+        held.append(os.memfd_create(os.path.basename(path)))
+        os.write(held[-1], text.encode())
+        os.lseek(held[-1], 0, os.SEEK_SET)
+        shown += ["--ro-bind-data", str(held[-1]), os.path.realpath(path)]
     cut = args.index("--")
-    command = ["bwrap", "--info-fd", str(info_child), *args[:cut], "--ro-bind-data", str(dns), target,
+    command = ["bwrap", "--info-fd", str(info_child), *args[:cut], *shown,
                "--", shell, "-c", GATE, str(go_child), *args[cut + 1:]]
     # Only the named variables and no other open file reach the harness.
-    env = {n: os.environ[n] for n in names if n in os.environ}
-    child = subprocess.Popen(command, env=env, pass_fds=(info_child, go_child, dns))
+    env = {n: os.environ[n] for n in passed if n in os.environ}
+    child = subprocess.Popen(command, env=env, pass_fds=(info_child, go_child, *held))
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(number, lambda n, _: child.send_signal(n))
-    for fd in (info_child, go_child, dns):
+    for fd in (info_child, go_child, *held):
         os.close(fd)
     text = b""
     while b"}" not in text:
@@ -132,7 +153,7 @@ def main():
         text += part
     inner = json.loads(text)["child-pid"]
     try:
-        connect(inner, lan, reach)
+        connect(inner, leads, hosts)
     except (subprocess.CalledProcessError, StopIteration, OSError, ValueError, KeyError) as e:
         os.close(go)  # the gate reads the end of the pipe and leaves; nothing of the harness has run
         child.wait()

@@ -166,9 +166,21 @@ check harness-cannot-refuse "$(why fake)$([ -e "$t/job/seen" ] && echo seen)" "1
 printf '#!/bin/sh\nexit 1\n' > "$t/fake/pasta"
 check why-no-network "$(PATH="$t/fake:$PATH" why loop | cut -c1-32)" "125 no network for the cage: Com"
 # One private address opened: that one has a way, its neighbour has none. This machine cannot be named.
-printf '#!/usr/bin/env bash\nfor a in 192.168.0.1 192.168.0.2; do ip -4 route get "$a" >/dev/null 2>&1 && echo "way-$a" || echo "closed-$a"; done\n' > "$t/home/tools/ways"; chmod +x "$t/home/tools/ways"
+# 192.0.2.1 stands for the internet, 169.254.53.53 is the name service.
+printf '#!/usr/bin/env bash\nfor a in 192.168.0.1 192.168.0.2 192.0.2.1 169.254.53.53; do ip -4 route get "$a" >/dev/null 2>&1 && echo "way-$a" || echo "closed-$a"; done\ngrep -c . /etc/hosts\n' > "$t/home/tools/ways"; chmod +x "$t/home/tools/ways"
 printf 'program=%q; see=(%q); reach=(192.168.0.1)\n' "$t/home/tools/ways" "$t/home/tools" > "$settings/ways.sh"
-check one-address-opened "$(cage "$t/job" ways 2>/dev/null | paste -sd' ')" "way-192.168.0.1 closed-192.168.0.2"
+check one-address-opened "$(cage "$t/job" ways 2>/dev/null | head -n 4 | paste -sd' ')" "way-192.168.0.1 closed-192.168.0.2 way-192.0.2.1 way-169.254.53.53"
+# The same with nothing beside it: no internet, no name service, and no name but those of `reach` (none here, an address needs none).
+printf 'program=%q; see=(%q); reach=(192.168.0.1); only=1\n' "$t/home/tools/ways" "$t/home/tools" > "$settings/ways.sh"
+check one-address-and-nothing-else "$(cage "$t/job" ways 2>/dev/null | paste -sd' ')" "way-192.168.0.1 closed-192.168.0.2 closed-192.0.2.1 closed-169.254.53.53 1"
+printf 'program=%q; see=(%q); only=1\n' "$t/home/tools/ways" "$t/home/tools" > "$settings/ways.sh"
+check nothing-at-all "$(cage "$t/job" ways 2>/dev/null | grep -c '^closed-')" 4
+printf 'program=%q; see=(%q); only=yes\n' "$t/home/tools/ways" "$t/home/tools" > "$settings/ways.sh"
+check why-a-slip-in-only "$(why ways)" "125 only is 1 or not set, not yes"
+printf 'program=%q; see=(%q); lan=1; only=1\n' "$t/home/tools/ways" "$t/home/tools" > "$settings/ways.sh"
+check why-both "$(why ways)" "125 lan and only exclude each other"
+printf 'program=%q; see=(%q); reach=(nowhere.invalid)\n' "$t/home/tools/ways" "$t/home/tools" > "$settings/ways.sh"
+check why-no-address "$(why ways | sed 's/address: .*/address/')" "125 no network for the cage: a host of reach has no address"
 printf 'program=%q; see=(%q); reach=(%q)\n' "$t/home/tools/ways" "$t/home/tools" "$main" > "$settings/ways.sh"
 check why-reach-this-machine "$(why ways)" "125 no network for the cage: reach names this machine: $main"
 exit $fails

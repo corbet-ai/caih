@@ -1,22 +1,25 @@
 # clcd: Claude Code
 
 `clcd` runs Claude Code against another model endpoint. It is one program with the
-providers as data, called by three names (symlinks):
+providers as data, called by four names (symlinks):
 
 | Name | Endpoint | Cards |
 |---|---|---|
 | `claude-go` | opencode Go | `cards/claude-go.toml` |
 | `claude-free` | a provider's free tier (`modelscope`, `longcat`) | `cards/claude-free.toml` |
 | `claude-fla` | a FreeLLMAPI pool | `cards/claude-fla.toml` |
+| `claude-local` | a server of your own (llama.cpp, LiteLLM, vLLM: whatever speaks the Anthropic Messages API) | `cards/claude-local.toml` |
 
     claude-go [--name WORKER] [--model ID] -- -p "task"
     claude-free [--provider P] [--name WORKER] [--model ID] -- -p "task"
     claude-fla [--name WORKER] [--model ID] -- -p "task"
     claude-fla models
+    claude-local [--name WORKER] --model ID -- -p "task"
+    claude-local models
     claude-go usage                 # what is left of the plan: window, percent, reset; no model call
     claude-go check                 # fails, saying why, when the plan is too low to start
 
-Any of the three with `ask` as its first word starts no Claude Code: one question goes in, one answer comes back,
+Any of the four with `ask` as its first word starts no Claude Code: one question goes in, one answer comes back,
 with the same key, address and plan check. The model gets the question and the files alone, not the some 12,000
 tokens of instructions and tools that a harness sends along, so it answers in seconds and small free models can
 answer at all. It has no tools: it reads nothing but what is sent and writes no files. The call is made by
@@ -26,8 +29,19 @@ answer at all. It has no tools: it reads nothing but what is sent and writes no 
     echo "Which of these are vegetables?" | claude-fla ask --model auto --inputs notes/
 
 Each worker name has its own Claude config directory. Needs `claude` on PATH;
-all three need `jq`, `claude-go` and `claude-fla` also `curl` and `python3`.
+all four need `jq`, all but `claude-free` also `curl` and `python3`.
 Every start writes into that directory's `settings.json` that commits and pull requests carry no AI attribution.
+
+## What may not leave the house
+
+`claude-local` asks a server you run yourself. Its address and key come from the settings, and it guesses no model:
+`claude-local models` lists what there is. A server that loads models on demand is silent while it does; `ask` waits
+90 seconds for a sign of life unless `--silent-secs` says longer. Tried with LiteLLM in front of llama.cpp: `ask`
+works; Claude Code broke off with error 400 once a tool had answered.
+
+That the server is yours keeps the words in the house only as long as the model has no other way out. Claude Code
+gives it tools, so run it in the [cage](../cage/README.md) with `reach=(<the server>)` and `only=1`: then it reaches
+that server and nothing else.
 
 ## The OpenCode Go plan is not overrun
 
@@ -69,6 +83,7 @@ The file is a shell file; write `: "${NAME:=value}"` so that the environment win
 | `FLA_BASE_URL` | `claude-fla`: the address of the pool |
 | `CLAUDE_FLA_KEY` | `claude-fla`: the pool's key for models. In a cage hand in this and never the login |
 | `CLAUDE_FLA_EMAIL`, `CLAUDE_FLA_PASSWORD` | `claude-fla`: the pool's admin login, asked for only where no key is set |
+| `CLAUDE_LOCAL_URL`, `CLAUDE_LOCAL_KEY` | `claude-local`: the address of the server, without `/v1`, and its key (any word where it asks for none) |
 | `CLCD_CAIG` | `ask`: the program `caig`, where it is not on PATH |
 
     : "${CLAUDE_GO_KEY_COMMAND:=pass show opencode-go}"

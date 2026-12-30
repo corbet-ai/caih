@@ -1,0 +1,100 @@
+harness = "claude-local"
+binary = "claude-local"
+version = "launcher script (unversioned); wraps claude 2.1.352 (Claude Code)"
+headless = "cd {workdir} && timeout {timeout_s} claude-local --model {model} -- -p \"Do the task in {brief_file}\" --output-format json --permission-mode bypassPermissions --no-session-persistence"
+model_flag = "--model <ID> (launcher flag before --; needed, the launcher guesses none)"
+list_models = "claude-local models"
+permissions_flag = "passed after -- to claude: --permission-mode <mode> (acceptEdits|auto|bypassPermissions|manual|dontAsk|plan) or --dangerously-skip-permissions"
+environment = [
+  "CLCD_SETTINGS",
+  "CLCD_CAIG",
+  "CLAUDE_LOCAL_URL",
+  "CLAUDE_LOCAL_URL_COMMAND",
+  "CLAUDE_LOCAL_KEY",
+  "CLAUDE_LOCAL_KEY_COMMAND",
+  "CLAUDE_LOCAL_NAME",
+  "CLAUDE_LOCAL_MODEL",
+  "CLAUDE_LOCAL_HOME",
+  "HOME",
+  "NODE_EXTRA_CA_CERTS",
+  "CLAUDE_CONFIG_DIR",
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_MODEL",
+  "ANTHROPIC_DEFAULT_OPUS_MODEL",
+  "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+  "ANTHROPIC_SMALL_FAST_MODEL",
+  "CLAUDE_CODE_SUBAGENT_MODEL",
+  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+]
+login = "The user sets CLAUDE_LOCAL_URL (without /v1) and CLAUDE_LOCAL_KEY, each also as <name>_COMMAND (environment or the clcd settings file). A server that asks for no key takes any word."
+quota_reading = "none"
+notes = "Launcher must be on PATH or CAI_PATH. For a server of one's own that speaks the Anthropic Messages API: llama.cpp, LiteLLM, vLLM. Tried on 2026-12-30 with LiteLLM before llama.cpp and gpt-oss-20b: 34 seconds for a small question while the model was loaded, 1.3 seconds after that. Claude Code itself broke off there with error 400 (item['content'] is not an array) once a tool had answered; against llama.cpp's own Messages API it was not tried. The model must reach nothing but the server where the words may not leave the house: cage settings with reach and only=1."
+
+env_extra = ["CLAUDE_LOCAL_NAME", "CLCD_SETTINGS", "CLCD_CAIG", "CLAUDE_LOCAL_URL", "CLAUDE_LOCAL_URL_COMMAND", "CLAUDE_LOCAL_KEY_COMMAND"]
+env_unset = ["ANTHROPIC_API_KEY"]
+
+[[launches]]
+id = "claude-local"
+argv = ["claude-local", "--model", "{model}", "--", "-p", "--dangerously-skip-permissions", "--output-format", "json"]
+brief_via = "stdin"
+output = "claude-json"
+timeout_secs = 1800
+
+# One question and one answer without Claude Code: no tools, and no file is written. A server that loads models on
+# demand says nothing while it does, and it may have to wait for another model to finish first.
+[[launches]]
+id = "claude-local-ask"
+argv = ["claude-local", "ask", "--model", "{model}", "--json", "--silent-secs", "300", "--inputs", "inputs"]
+brief_via = "stdin"
+output = "claude-json"
+timeout_secs = 900
+
+[usage]
+tokens = "usage.input_tokens / usage.output_tokens when the harness reports them"
+cost = "none reported by this harness"
+
+[output]
+flag = "--output-format json (passed after -- to claude)"
+final_text = "unverified"
+input_tokens = "unverified"
+output_tokens = "unverified"
+cache_tokens = "unverified"
+cost = "unverified"
+duration = "unverified"
+error_kind = "unverified"
+
+[exit_codes]
+launcher_models_ok = "0 (claude-local models)"
+launcher_unreachable = "1 ($CLAUDE_LOCAL_URL/v1/models failed)"
+launcher_model_address_or_key_missing = "2"
+headless_run = "unverified (delegated to exec claude)"
+
+[origin]
+binary = "read"
+version = "read"
+headless = "unverified"
+model_flag = "read"
+list_models = "read"
+permissions_flag = "read"
+environment = "read"
+login = "read"
+quota_reading = "read"
+notes = "read"
+
+[origin.output]
+flag = "read"
+final_text = "unverified"
+input_tokens = "unverified"
+output_tokens = "unverified"
+cache_tokens = "unverified"
+cost = "unverified"
+duration = "unverified"
+error_kind = "unverified"
+
+[origin.exit_codes]
+launcher_models_ok = "read"
+launcher_unreachable = "read"
+launcher_model_address_or_key_missing = "read"
+headless_run = "unverified"

@@ -17,7 +17,7 @@ set -euo pipefail
 CLCD_SSH=${CLCD_SSH:-ssh}
 usage='usage: clcd meter [--claude CMD] <ssh-destination>
        clcd start [--claude CMD] [--model M] [--cwd DIR] [--max-util U] [--small] <ssh-destination> <brief-file> [-- <claude args>]
-to run Claude Code against another model endpoint, call claude-go, claude-free or claude-fla'
+to run Claude Code against another model endpoint, call claude-go, claude-free, claude-fla or claude-local'
 
 die() { echo "clcd: $1" >&2; exit "${2:-2}"; }
 remote() { "$CLCD_SSH" -o BatchMode=yes -o ConnectTimeout=15 -- "$1" bash -s; }

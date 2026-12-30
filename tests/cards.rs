@@ -7,22 +7,20 @@ use caih::{Confinement, HarnessCard, SandboxProfile, load_cards};
 fn repo_harness_cards_parse_and_have_unique_ids() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("cards");
     let cards: Vec<HarnessCard> = load_cards(&dir).expect("cards must parse and validate");
-    assert_eq!(cards.len(), 8, "expected 8 harness cards");
-
     let ids: HashSet<&str> = cards.iter().map(|c| c.harness.as_str()).collect();
     assert_eq!(ids.len(), cards.len());
-    for expected in [
+    let expected = HashSet::from([
         "agy",
         "claude",
         "claude-fla",
         "claude-free",
         "claude-go",
+        "claude-local",
         "claude-notebook",
         "codex",
         "opencode",
-    ] {
-        assert!(ids.contains(expected), "missing harness card {expected}");
-    }
+    ]);
+    assert_eq!(ids, expected);
 
     for card in &cards {
         assert!(

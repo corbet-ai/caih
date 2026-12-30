@@ -25,13 +25,15 @@ counts, `CAGE_DIR` names another folder), a shell file that runs outside the cag
     TOOL_KEY=$(pass show tool)
     lan=1                             # only when it must reach a private network
     reach=(models.example.internal)   # better: these hosts of a private network, and nothing else of it
+    only=1                            # with reach: those hosts and nothing else, no internet, no name service
 
 `DIR` must be an existing absolute path made for this one job. The cage refuses one that holds, or holds a link to, anything it
 relies on (its settings, its programs, a shown path).
 
 What it does not hold:
 
-- The internet is open: what the model can read, it can also send away.
+- The internet is open: what the model can read, it can also send away. With `only=1` it is closed, and what is read
+  goes to the hosts of `reach` or nowhere.
 - What is handed in with `pass`, `see` or `write` is in the model's hands: give it the one key it needs.
 - Where a container forbids a fresh `/proc`, the harness sees the names, arguments, state and mounts of
   other processes and the open connections of the machine. It cannot stop them or read their variables or files.

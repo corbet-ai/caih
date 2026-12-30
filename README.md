@@ -15,7 +15,7 @@ The programs the cards start, and their neighbours, live in folders of their own
 
 | Folder | What it holds |
 |---|---|
-| [`clcd/`](clcd/README.md) | Claude Code: `claude-go`, `claude-free`, `claude-fla`; with `ask` a single question without it |
+| [`clcd/`](clcd/README.md) | Claude Code: `claude-go`, `claude-free`, `claude-fla`, `claude-local`; with `ask` a single question without it |
 | [`cocd/`](cocd/README.md) | opencode: `opencode-run` |
 | [`cant/`](cant/README.md) | Anthropic API with a spending cap: `creditrun` |
 | [`sessions/`](sessions/README.md) | `chat-export` |

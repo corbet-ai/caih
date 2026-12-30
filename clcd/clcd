@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# clcd: run Claude Code against another model endpoint. One program, called by three names:
+# clcd: run Claude Code against another model endpoint. One program, called by four names:
 #
 #   claude-go    [--name WORKER] [--model ID] -- <claude args...>                  opencode Go
 #   claude-go    usage                                                             what is left of the plan; no model call
@@ -7,8 +7,10 @@
 #   claude-free  [--provider P] [--name WORKER] [--model ID] -- <claude args...>   a provider's free tier
 #   claude-fla   [--name WORKER] [--model ID] -- <claude args...>                  a FreeLLMAPI pool
 #   claude-fla   models                                                            the pool's model ids
+#   claude-local [--name WORKER] --model ID -- <claude args...>                    a server of your own
+#   claude-local models                                                            its model ids
 #
-# Any of the three with `ask` as its first word starts no Claude Code: one question on standard input, one answer.
+# Any of the four with `ask` as its first word starts no Claude Code: one question on standard input, one answer.
 # What follows --provider and --model goes to `caig ask`, which makes the call.
 #
 #   claude-fla   ask [--model ID] [--inputs FOLDER] [...]
@@ -18,6 +20,7 @@
 # Keys and the pool's address come from the user: a variable, or the output of the command in <variable>_COMMAND.
 # Both may be set in the settings file (CLCD_SETTINGS, default ~/.config/caih/clcd.sh), a shell file read at start.
 # No key is printed or written to disk. Every provider sees every prompt: give a free tier no secrets or personal data.
+# What may not leave the house goes to claude-local, which names no address of its own.
 set -eu
 me=${0##*/}
 conf=${CLCD_SETTINGS:-${XDG_CONFIG_HOME:-$HOME/.config}/caih/clcd.sh}
@@ -40,7 +43,7 @@ need() { value "$1" || die "neither $1 nor ${1}_COMMAND gives a value"; }
 # A bearer header as a curl config line, for `curl -K -`: a secret never stands in an argument list.
 bearer() { local t=${1//\\/\\\\}; t=${t//\"/\\\"}; printf 'header = "authorization: Bearer %s"\n' "$t"; }
 
-# The three names. A provider of claude-free is one row in free_provider.
+# The four names. A provider of claude-free is one row in free_provider.
 free_provider() {
   case $1 in
     modelscope) url=https://api-inference.modelscope.ai; urlvar=''; keyvar=CLAUDE_FREE_MODELSCOPE_KEY; defmodel=deepseek-ai/DeepSeek-V4.1-Flash-1017 ;;
@@ -57,7 +60,9 @@ case $me in
   claude-free) prov=${CLAUDE_FREE_PROVIDER:-longcat}; name=${CLAUDE_FREE_NAME:-default}; model=''; home=${CLAUDE_FREE_HOME:-$HOME/.local/state/claude-free} ;;
   claude-fla) name=${CLAUDE_FLA_NAME:-default}; model=auto; home=${CLAUDE_FLA_HOME:-$HOME/.local/state/claude-fla}
     if [ "${1:-}" = models ]; then list=1; shift; fi ;;
-  *) die "call this program as claude-go, claude-free or claude-fla" ;;
+  claude-local) name=${CLAUDE_LOCAL_NAME:-default}; model=${CLAUDE_LOCAL_MODEL:-}; home=${CLAUDE_LOCAL_HOME:-$HOME/.local/state/claude-local}
+    if [ "${1:-}" = models ]; then list=1; shift; fi ;;
+  *) die "call this program as claude-go, claude-free, claude-fla or claude-local" ;;
 esac
 while [ $# -gt 0 ]; do
   case $1 in
@@ -100,6 +105,15 @@ case $me in
       key=$(bearer "$token" | curl -K - -fs -m 15 "$url/api/settings/api-key" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d.get("apiKey") or d.get("api_key") or d.get("key") or "")')
       unset token email password
     fi
+    cfg=$home/$name ;;
+  claude-local)
+    # Which models a server of one's own has is not known here, and a guess would load one that nobody asked for.
+    [ "$list" = 1 ] || [ -n "$model" ] || die "which model? name it with --model; '$me models' lists them"
+    url=$(need CLAUDE_LOCAL_URL) || exit 2
+    # A server that asks for no key takes any word.
+    key=$(need CLAUDE_LOCAL_KEY) || exit 2
+    # Claude Code would try a server that is away for minutes, as with the pool above.
+    [ "$ask" = 1 ] || bearer "$key" | curl -K - -fs -m 5 "$url/v1/models" >/dev/null || die "network error: $url not reachable, or it refused the key" 1
     cfg=$home/$name ;;
 esac
 [ -n "$key" ] && [ -n "$url" ] || die "empty key or address"
@@ -181,7 +195,7 @@ fi
 # drop_key_variables: what the keys came from does not reach the program that is started.
 drop_key_variables() {
   local v
-  for v in CLAUDE_GO_KEY CLAUDE_FREE_MODELSCOPE_KEY CLAUDE_FREE_LONGCAT_KEY CLAUDE_FLA_KEY CLAUDE_FLA_EMAIL CLAUDE_FLA_PASSWORD; do
+  for v in CLAUDE_GO_KEY CLAUDE_FREE_MODELSCOPE_KEY CLAUDE_FREE_LONGCAT_KEY CLAUDE_FLA_KEY CLAUDE_FLA_EMAIL CLAUDE_FLA_PASSWORD CLAUDE_LOCAL_KEY; do
     unset "$v" "${v}_COMMAND"
   done
 }
@@ -225,7 +239,8 @@ else
   jq --arg hook "$hook_command" "$edit" <<< '{}' > "$tmp"
 fi || { rm -f "$tmp"; exit 1; }
 mv -f "$tmp" "$st"
-if [ "$me" = claude-fla ]; then export NODE_EXTRA_CA_CERTS=${NODE_EXTRA_CA_CERTS:-/etc/ssl/certs/ca-certificates.crt}; fi
+# Both may stand in a network of one's own, behind a certificate that only the system knows.
+case $me in claude-fla | claude-local) export NODE_EXTRA_CA_CERTS=${NODE_EXTRA_CA_CERTS:-/etc/ssl/certs/ca-certificates.crt} ;; esac
 
 export CLAUDE_CONFIG_DIR=$cfg
 export ANTHROPIC_BASE_URL=$url

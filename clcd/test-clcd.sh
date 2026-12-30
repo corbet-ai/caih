@@ -61,7 +61,7 @@ check usage-without-a-reply test "$(go http://x.invalid/nothing; echo $?)" = 1
 check usage-keeps-the-key bash -c '! grep -q go-made-up "$1" && grep -q go-made-up "$2"' _ "$root/args" "$root/config"
 
 # Fake claude stub for launch tests: it notes that it was started and with what.
-printf '#!/usr/bin/env bash\n[ -z "${STUB:-}" ] || printf "%%s\\n" "$@" > "$STUB/claude-args"\nexit 0\n' > "$root/bin/claude"
+printf '#!/usr/bin/env bash\n[ -z "${STUB:-}" ] || { printf "%%s\\n" "$@" > "$STUB/claude-args"; env > "$STUB/claude-env"; }\nexit 0\n' > "$root/bin/claude"
 chmod +x "$root/bin/claude"
 
 reply 40 40 40
@@ -134,6 +134,23 @@ check ask-keeps-the-sources bash -c '! grep -q "^CLAUDE_FLA_KEY" "$1"' _ "$root/
 check ask-starts-nothing-else bash -c '[ ! -e "$1" ] && [ ! -e "$2" ] && [ -z "$(ls -A "$3")" ]' _ "$root/claude-args" "$root/args" "$root/ask-home"
 ask claude-free CLAUDE_FREE_MODELSCOPE_KEY=ms-made-up -- --provider modelscope --model m-two
 check ask-free-provider test "$(said)" = "ask --endpoint https://api-inference.modelscope.ai --key-env CLCD_ASK_KEY --model m-two "
+# A server of one's own: address and key come from the settings, and nobody guesses a model.
+ask claude-local CLAUDE_LOCAL_URL=http://own.invalid CLAUDE_LOCAL_KEY_COMMAND='echo own-made-up' -- --model m-own --json
+check ask-own-server test "$rc:$(said)" = "0:ask --endpoint http://own.invalid --key-env CLCD_ASK_KEY --model m-own --json "
+check ask-own-server-key bash -c 'grep -qx CLCD_ASK_KEY=own-made-up "$1" && ! grep -q "^CLAUDE_LOCAL_KEY" "$1"' _ "$root/caig-env"
+ask claude-local CLAUDE_LOCAL_URL=http://own.invalid CLAUDE_LOCAL_KEY=own-made-up --
+check ask-own-server-needs-a-model bash -c '[ "$1" = 2 ] && [ ! -e "$2" ] && grep -q "which model" "$3"' _ "$rc" "$root/caig-args" "$root/err"
+own() { # own URL <arguments>: what the stub of claude was started with, or why it was not
+  rm -f "$root"/claude-* "$root/args"
+  env -i PATH="$root/bin:$PATH" HOME="$root/home" STUB="$root" CLAUDE_LOCAL_URL="$1" CLAUDE_LOCAL_KEY=own-made-up "$here/claude-local" "${@:2}" 2>&1; echo "rc $?"
+}
+check own-server-lists-its-models test "$(own http://own.invalid models)" = "m-one
+rc 0"
+check own-server-runs-claude bash -c '[ "$1" = "rc 0" ] && grep -qx ANTHROPIC_BASE_URL=http://own.invalid "$2" && grep -qx ANTHROPIC_AUTH_TOKEN=own-made-up "$2" \
+  && grep -qx ANTHROPIC_SMALL_FAST_MODEL=m-own "$2" && ! grep -q "^CLAUDE_LOCAL_KEY" "$2"' _ "$(own http://own.invalid --model m-own -- -p hi)" "$root/claude-env"
+check own-server-key-stays-off-the-arguments bash -c '! grep -q own-made-up "$1"' _ "$root/args"
+check own-server-away test "$(own http://away.invalid --model m-own -- -p hi)" = "claude-local: network error: http://away.invalid not reachable, or it refused the key
+rc 1"
 reply 40 40 40
 ask claude-go CLAUDE_GO_KEY=go-made-up -- --json
 check ask-go-names-a-conversation bash -c '[[ $1 =~ --header\ x-opencode-session:\ [0-9a-f-]{36}\ --json\ $ ]]' _ "$(said)"

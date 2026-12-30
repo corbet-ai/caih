@@ -13,6 +13,8 @@
 #   pass=(NAME...)     variables that are handed in, such as the one key this harness needs
 #   lan=1              private networks are reachable too; this machine is not
 #   reach=(HOST...)    without lan: these hosts of a private network, by name or IPv4 address, and no other of it
+#   only=1             the hosts of `reach` and nothing else: no internet and no name service, so that what the harness
+#                      reads can leave by no other way
 #
 # A harness without such a file is refused. HARNESS may be given as a path, but only as that of the same program.
 #
@@ -82,9 +84,13 @@ name=${harness##*/}
 [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "not a harness name: $name"
 apart "the settings of the cage" "$settings/$name.sh" "$settings"
 [ -f "$settings/$name.sh" ] || die "no settings for $name ($settings/$name.sh)"
-program=''; see=(); write=(); pass=(); lan=''; reach=()
+program=''; see=(); write=(); pass=(); lan=''; only=''; reach=()
 # shellcheck source=/dev/null
 . "$settings/$name.sh"
+# A slip in `only` must not open what was to stay closed.
+case $only in '' | 1) ;; *) die "only is 1 or not set, not $only" ;; esac
+[ "$only$lan" != 11 ] || die "lan and only exclude each other"
+leads=internet; [ "$lan" != 1 ] || leads=lan; [ -z "$only" ] || leads=only
 [ -n "$program" ] || program=$(type -P -- "$name") || die "no such harness: $name" 127
 [ -f "$program" ] && [ -x "$program" ] || die "not a program: $program" 127
 case $harness in
@@ -105,4 +111,4 @@ for p in "${see[@]}"; do [ -e "$p" ] || die "see: no such path: $p"; apart "a pa
 for p in "${write[@]}"; do [ -e "$p" ] || die "write: no such path: $p"; apart "a path of write" "$p"; args+=(--bind "$p" "$p"); done
 args+=(--bind "$dir" "$dir" --chdir "$dir")
 for v in "${pass[@]}"; do [ -n "${!v:-}" ] || die "pass: $v has no value"; export "${v?}"; done
-exec python3 -I "$here/start.py" "$shell" "${lan:-0}" "${reach[*]}" "PATH HOME LANG LC_ALL TZ TERM ${pass[*]}" "${args[@]}" -- "$program" "$@"
+exec python3 -I "$here/start.py" "$shell" "$leads" "${reach[*]}" "PATH HOME LANG LC_ALL TZ TERM ${pass[*]}" "${args[@]}" -- "$program" "$@"

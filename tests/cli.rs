@@ -11,11 +11,25 @@ fn cards_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("cards")
 }
 
+/// How many cards lie there. Which ones they are is held in `tests/cards.rs` alone.
+fn card_files() -> usize {
+    std::fs::read_dir(cards_dir())
+        .expect("read cards")
+        .filter(|f| {
+            f.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|e| e == "toml")
+        })
+        .count()
+}
+
 #[test]
-fn cards_lists_all_eight_with_header_and_four_fields() {
+fn cards_lists_all_with_header_and_four_fields() {
     let dir = cards_dir();
     let cards = load_cards(&dir).expect("load cards");
-    assert_eq!(cards.len(), 8);
+    assert_eq!(cards.len(), card_files());
 
     let out = bin()
         .arg("cards")
@@ -98,7 +112,7 @@ fn validate_prints_ok_count() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8(out.stdout).expect("utf8");
-    assert_eq!(stdout.trim(), "ok: 8 cards");
+    assert_eq!(stdout.trim(), format!("ok: {} cards", card_files()));
 }
 
 #[test]
