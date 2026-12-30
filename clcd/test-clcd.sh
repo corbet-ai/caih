@@ -11,6 +11,7 @@ printf '%s\n' "$*" >> "$STUB/args"
 url=${!#}
 for a in "$@"; do case $a in -K) cat >> "$STUB/config" ;; @-) cat >/dev/null ;; esac; done
 case $url in
+  http://away.invalid/*) exit 7 ;;
   */api/auth/login) echo '{"token":"tok-\"q\\x"}' ;;
   */api/settings/api-key) echo '{"apiKey":"key-made-up"}' ;;
   */usage) cat "$STUB/reply" 2>/dev/null ;;
@@ -47,6 +48,11 @@ check ready-key-stays-off-the-arguments bash -c '! grep -q fla-made-up "$1" && g
 out=$(env -i PATH="$root/bin:$PATH" HOME="$root/home" STUB="$root" FLA_BASE_URL=http://pool.invalid \
   CLAUDE_FLA_KEY_COMMAND=false CLAUDE_FLA_EMAIL=a@example.invalid CLAUDE_FLA_PASSWORD=pw-made-up "$here/claude-fla" models 2>&1; echo "rc $?")
 check failing-key-command-is-no-login bash -c 'case $1 in *"neither CLAUDE_FLA_KEY"*"rc 2") exit 0 ;; esac; exit 1' _ "$out"
+# A pool that is away is a fault of the network, not of the model that was asked for.
+out=$(env -i PATH="$root/bin:$PATH" HOME="$root/home" STUB="$root" FLA_BASE_URL=http://away.invalid \
+  CLAUDE_FLA_KEY=fla-made-up "$here/claude-fla" -- -p hi 2>&1; echo "rc $?")
+check absent-pool-is-a-network-fault test "$out" = "claude-fla: network error: http://away.invalid not reachable
+rc 1"
 go() { env -i PATH="$root/bin:$PATH" HOME="$root/home" STUB="$root" CLAUDE_GO_KEY=go-made-up CLAUDE_GO_USAGE_URL="$1" "$here/claude-go" usage 2>/dev/null; }
 reply 25 60 10 rate-limited
 check usage-is-what-is-left test "$(go http://x.invalid/ok/usage)" = "$(printf 'OpenCode Go\t5 hour\t75%%\t2030-01-01T00:00:00.000Z\nOpenCode Go\tweekly\t0%%\t\nOpenCode Go\tmonthly\t90%%\t')"
@@ -99,6 +105,42 @@ leftovers=$(find "$race_dir" -name 'settings.json.*' 2>/dev/null | wc -l)
 check concurrent-settings-update bash -c '
   [ "$1" = 0 ] && [ "$2" = 0 ] && [ "$3" = 0 ] && jq -e ".includeCoAuthoredBy == false" "$4" >/dev/null 2>&1
 ' _ "$rc1" "$rc2" "$leftovers" "$race_st"
+
+# `ask`: no Claude Code and no folder of its own. The key goes to caig in a variable, never in an argument, and what the
+# key came from does not go along.
+cat > "$root/bin/caig" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$STUB/caig-args"
+env > "$STUB/caig-env"
+cat > "$STUB/caig-in"
+echo "an answer"
+STUB
+chmod +x "$root/bin/caig"
+ask() { # ask NAME [VAR=value...] -- <arguments>: rc, $root/out, $root/err
+  local me=$1 vars=(); shift
+  while [ "$1" != -- ]; do vars+=("$1"); shift; done; shift
+  rm -rf "$root"/caig-* "$root/claude-args" "$root/args" "$root/ask-home"
+  mkdir "$root/ask-home"
+  rc=0
+  echo "a question" | env -i PATH="$root/bin:$PATH" HOME="$root/ask-home" STUB="$root" "${vars[@]}" "$here/$me" ask "$@" \
+    >"$root/out" 2>"$root/err" || rc=$?
+}
+said() { tr '\n' ' ' < "$root/caig-args"; }
+ask claude-fla FLA_BASE_URL=http://pool.invalid CLAUDE_FLA_KEY_COMMAND='echo fla-made-up' -- --model m-one --json --inputs inputs
+check ask-answers test "$rc:$(cat "$root/out"):$(cat "$root/caig-in")" = "0:an answer:a question"
+check ask-passes-on test "$(said)" = "ask --endpoint http://pool.invalid --key-env CLCD_ASK_KEY --model m-one --json --inputs inputs "
+check ask-hands-in-the-key grep -qx 'CLCD_ASK_KEY=fla-made-up' "$root/caig-env"
+check ask-keeps-the-sources bash -c '! grep -q "^CLAUDE_FLA_KEY" "$1"' _ "$root/caig-env"
+check ask-starts-nothing-else bash -c '[ ! -e "$1" ] && [ ! -e "$2" ] && [ -z "$(ls -A "$3")" ]' _ "$root/claude-args" "$root/args" "$root/ask-home"
+ask claude-free CLAUDE_FREE_MODELSCOPE_KEY=ms-made-up -- --provider modelscope --model m-two
+check ask-free-provider test "$(said)" = "ask --endpoint https://api-inference.modelscope.ai --key-env CLCD_ASK_KEY --model m-two "
+reply 40 40 40
+ask claude-go CLAUDE_GO_KEY=go-made-up -- --json
+check ask-go-names-a-conversation bash -c '[[ $1 =~ --header\ x-opencode-session:\ [0-9a-f-]{36}\ --json\ $ ]]' _ "$(said)"
+reply 91 0 0
+ask claude-go CLAUDE_GO_KEY=go-made-up --
+check ask-go-keeps-the-reserve bash -c '[ "$1" = 1 ] && [ ! -e "$2" ] && grep -q "usage limit reached" "$3"' _ "$rc" "$root/caig-args" "$root/err"
+reply 40 40 40
 
 # The guard: nothing starts on a plan that is too low or cannot be read.
 state=$root/home/.local/state/claude-go

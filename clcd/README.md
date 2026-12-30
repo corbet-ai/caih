@@ -16,6 +16,15 @@ providers as data, called by three names (symlinks):
     claude-go usage                 # what is left of the plan: window, percent, reset; no model call
     claude-go check                 # fails, saying why, when the plan is too low to start
 
+Any of the three with `ask` as its first word starts no Claude Code: one question goes in, one answer comes back,
+with the same key, address and plan check. The model gets the question and the files alone, not the some 12,000
+tokens of instructions and tools that a harness sends along, so it answers in seconds and small free models can
+answer at all. It has no tools: it reads nothing but what is sent and writes no files. The call is made by
+[`caig`](https://git.corbet.ch/corbet-ai/caig) (on PATH, or named in `CLCD_CAIG`); everything after `--provider` and
+`--model` goes to `caig ask`.
+
+    echo "Which of these are vegetables?" | claude-fla ask --model auto --inputs notes/
+
 Each worker name has its own Claude config directory. Needs `claude` on PATH;
 all three need `jq`, `claude-go` and `claude-fla` also `curl` and `python3`.
 Every start writes into that directory's `settings.json` that commits and pull requests carry no AI attribution.
@@ -60,6 +69,7 @@ The file is a shell file; write `: "${NAME:=value}"` so that the environment win
 | `FLA_BASE_URL` | `claude-fla`: the address of the pool |
 | `CLAUDE_FLA_KEY` | `claude-fla`: the pool's key for models. In a cage hand in this and never the login |
 | `CLAUDE_FLA_EMAIL`, `CLAUDE_FLA_PASSWORD` | `claude-fla`: the pool's admin login, asked for only where no key is set |
+| `CLCD_CAIG` | `ask`: the program `caig`, where it is not on PATH |
 
     : "${CLAUDE_GO_KEY_COMMAND:=pass show opencode-go}"
 

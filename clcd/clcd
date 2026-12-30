@@ -8,6 +8,11 @@
 #   claude-fla   [--name WORKER] [--model ID] -- <claude args...>                  a FreeLLMAPI pool
 #   claude-fla   models                                                            the pool's model ids
 #
+# Any of the three with `ask` as its first word starts no Claude Code: one question on standard input, one answer.
+# What follows --provider and --model goes to `caig ask`, which makes the call.
+#
+#   claude-fla   ask [--model ID] [--inputs FOLDER] [...]
+#
 # Called as clcd it is remote.sh: `clcd meter` and `clcd start`, a worker on another machine.
 #
 # Keys and the pool's address come from the user: a variable, or the output of the command in <variable>_COMMAND.
@@ -43,7 +48,8 @@ free_provider() {
     *) die "unknown provider $1 (known: modelscope longcat)" ;;
   esac
 }
-prov=''; list=0; usage=0; check=0; hook=0
+prov=''; list=0; usage=0; check=0; hook=0; ask=0
+if [ "${1:-}" = ask ]; then ask=1; shift; fi
 case $me in
   claude-go) name=${CLAUDE_GO_NAME:-default}; model=${CLAUDE_GO_MODEL:-deepseek-v4.1-flash}; home=${CLAUDE_GO_HOME:-$HOME/.local/state/claude-go}
     if [ "${1:-}" = usage ]; then usage=1; shift; fi
@@ -78,7 +84,9 @@ case $me in
     cfg=$home/$prov.$name ;;
   claude-fla)
     url=$(need FLA_BASE_URL) || exit 2
-    curl -fs -m 5 "$url/api/ping" >/dev/null || die "$url not reachable" 1
+    # Claude Code would try a pool that is away for minutes. `ask` finds out by itself, and the word "network" makes a
+    # caller class both alike.
+    [ "$ask" = 1 ] || curl -fs -m 5 "$url/api/ping" >/dev/null || die "network error: $url not reachable" 1
     # The pool's own key is enough. Its admin login, which prints that key, opens far more: whoever locks a worker in
     # hands in the key and keeps the login outside.
     if [ -n "${CLAUDE_FLA_KEY:-}${CLAUDE_FLA_KEY_COMMAND:-}" ]; then
@@ -170,6 +178,28 @@ if [ "$list" = 1 ]; then
   exit 0
 fi
 
+# drop_key_variables: what the keys came from does not reach the program that is started.
+drop_key_variables() {
+  local v
+  for v in CLAUDE_GO_KEY CLAUDE_FREE_MODELSCOPE_KEY CLAUDE_FREE_LONGCAT_KEY CLAUDE_FLA_KEY CLAUDE_FLA_EMAIL CLAUDE_FLA_PASSWORD; do
+    unset "$v" "${v}_COMMAND"
+  done
+}
+# One question: no folder, no settings and no tools, so nothing of what follows is needed. A harness sends some 12,000
+# tokens of its own instructions with every question, and a small free model refuses or loses itself in them.
+if [ "$ask" = 1 ]; then
+  header=()
+  if [ "$me" = claude-go ]; then
+    why=$(plan_allows 60) || die "$why" 1
+    # OpenCode Go refuses a request that names no conversation (error 400).
+    header=(--header "x-opencode-session: $(< /proc/sys/kernel/random/uuid)")
+  fi
+  export CLCD_ASK_KEY=$key
+  unset key
+  drop_key_variables
+  exec "${CLCD_CAIG:-caig}" ask --endpoint "$url" --key-env CLCD_ASK_KEY --model "$model" "${header[@]}" "$@"
+fi
+
 # Nothing is created or started on a plan that is too low. The hook asks again before each tool call of the worker.
 hook_command=''
 worker_settings='{"env":{"CKG_PROFILE":"free-provider"}}'
@@ -201,10 +231,7 @@ export CLAUDE_CONFIG_DIR=$cfg
 export ANTHROPIC_BASE_URL=$url
 export ANTHROPIC_AUTH_TOKEN=$key
 unset ANTHROPIC_API_KEY key
-# The variables the keys came from do not reach the worker.
-for v in CLAUDE_GO_KEY CLAUDE_FREE_MODELSCOPE_KEY CLAUDE_FREE_LONGCAT_KEY CLAUDE_FLA_KEY CLAUDE_FLA_EMAIL CLAUDE_FLA_PASSWORD; do
-  unset "$v" "${v}_COMMAND"
-done
+drop_key_variables
 export ANTHROPIC_MODEL=$model ANTHROPIC_DEFAULT_OPUS_MODEL=$model ANTHROPIC_DEFAULT_SONNET_MODEL=$model ANTHROPIC_DEFAULT_HAIKU_MODEL=$model
 export ANTHROPIC_SMALL_FAST_MODEL=$model CLAUDE_CODE_SUBAGENT_MODEL=$model
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1

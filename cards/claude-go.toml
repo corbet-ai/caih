@@ -7,6 +7,7 @@ list_models = "none"
 permissions_flag = "passed after -- to claude: --permission-mode <mode> (acceptEdits|auto|bypassPermissions|manual|dontAsk|plan) or --dangerously-skip-permissions"
 environment = [
   "CLCD_SETTINGS",
+  "CLCD_CAIG",
   "CLAUDE_GO_KEY_COMMAND",
   "CLAUDE_GO_NAME",
   "CLAUDE_GO_MODEL",
@@ -27,7 +28,7 @@ login = "The user sets CLAUDE_GO_KEY, or CLAUDE_GO_KEY_COMMAND, a command that p
 quota_reading = "claude-go usage: one line per window (plan, window, percent left, reset, separated by tabs)"
 notes = "Launcher must be on PATH or CAI_PATH. Points claude at https://opencode.ai/inference/go/anthropic with no LiteLLM hop. Uses isolated CLAUDE_CONFIG_DIR under $CLAUDE_GO_HOME/<name> (default $HOME/.local/state/claude-go/default), writes attribution-disabling settings via jq on every start, unsets ANTHROPIC_API_KEY, and execs `claude \"$@\"`. Requires jq and claude on PATH. `claude-go usage` reads the plan's windows without a model call; there is no `models` subcommand. Headless run was not executed against a model; exact headless invocation, JSON field names, and underlying claude exit codes are unverified."
 
-env_extra = ["CLAUDE_GO_NAME", "CLCD_SETTINGS", "CLAUDE_GO_KEY_COMMAND"]
+env_extra = ["CLAUDE_GO_NAME", "CLCD_SETTINGS", "CLCD_CAIG", "CLAUDE_GO_KEY_COMMAND"]
 env_unset = ["ANTHROPIC_API_KEY"]
 
 [[launches]]
@@ -45,6 +46,14 @@ argv = ["claude-go", "--model", "muse-ember-1.1", "--", "-p", "--dangerously-ski
 brief_via = "stdin"
 output = "claude-json"
 timeout_secs = 2400
+
+# One question and one answer without Claude Code: no tools, and no file is written.
+[[launches]]
+id = "claude-go-ask"
+argv = ["claude-go", "ask", "--model", "{model}", "--json", "--inputs", "inputs"]
+brief_via = "stdin"
+output = "claude-json"
+timeout_secs = 600
 
 [usage]
 tokens = "usage.input_tokens / usage.output_tokens when the harness reports them"
