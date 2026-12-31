@@ -10,6 +10,7 @@
 #   program=PATH       the program to start (default: HARNESS as found on PATH)
 #   see=(PATH...)      shown read-only
 #   write=(PATH...)    shown writable: what the harness must keep, such as its login. Name a file, not a tree.
+#   dev=(PATH...)      devices below /dev it may use, such as the render node of a graphics card
 #   pass=(NAME...)     variables that are handed in, such as the one key this harness needs
 #   lan=1              private networks are reachable too; this machine is not
 #   reach=(HOST...)    without lan: these hosts of a private network, by name or IPv4 address, and no other of it
@@ -84,7 +85,7 @@ name=${harness##*/}
 [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "not a harness name: $name"
 apart "the settings of the cage" "$settings/$name.sh" "$settings"
 [ -f "$settings/$name.sh" ] || die "no settings for $name ($settings/$name.sh)"
-program=''; see=(); write=(); pass=(); lan=''; only=''; reach=()
+program=''; see=(); write=(); dev=(); pass=(); lan=''; only=''; reach=()
 # shellcheck source=/dev/null
 . "$settings/$name.sh"
 # A slip in `only` must not open what was to stay closed.
@@ -109,6 +110,12 @@ if bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc "$(type -P true
 args+=(--dev /dev --tmpfs /tmp --tmpfs /run --dir "$home")
 for p in "${see[@]}"; do [ -e "$p" ] || die "see: no such path: $p"; apart "a path of see" "$p"; args+=(--ro-bind "$p" "$p"); done
 for p in "${write[@]}"; do [ -e "$p" ] || die "write: no such path: $p"; apart "a path of write" "$p"; args+=(--bind "$p" "$p"); done
+for p in "${dev[@]}"; do
+  case $p in /dev/*) ;; *) die "dev: not below /dev: $p" ;; esac
+  # No folder, which would hand in whatever is put there later; no disk; no link, which could lead to one.
+  if [ -L "$p" ] || [ ! -c "$p" ]; then die "dev: not a character device: $p"; fi
+  args+=(--dev-bind "$p" "$p")
+done
 args+=(--bind "$dir" "$dir" --chdir "$dir")
 for v in "${pass[@]}"; do [ -n "${!v:-}" ] || die "pass: $v has no value"; export "${v?}"; done
 exec python3 -I "$here/start.py" "$shell" "$leads" "${reach[*]}" "PATH HOME LANG LC_ALL TZ TERM ${pass[*]}" "${args[@]}" -- "$program" "$@"

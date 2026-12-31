@@ -18,6 +18,7 @@ fn repo_harness_cards_parse_and_have_unique_ids() {
         "claude-local",
         "claude-notebook",
         "codex",
+        "cstt-order",
         "opencode",
     ]);
     assert_eq!(ids, expected);

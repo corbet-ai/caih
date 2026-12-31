@@ -1,0 +1,65 @@
+harness = "cstt-order"
+binary = "cstt-order"
+version = "launcher script (unversioned); starts cstt 0.1.0 (corbet-ai/cair)"
+headless = "cd {workdir} && cstt-order --model {model}"
+model_flag = "--model <ID> (needed; one of `cstt --list`)"
+list_models = "cstt --list"
+permissions_flag = "none: a speech model has no tools"
+environment = ["CSTT", "CSTT_CACHE", "PATH"]
+login = "none: the model runs on this machine"
+quota_reading = "none"
+notes = "No language model: it writes down what is said in a recording. It reads `order.json`, which `cai job` leaves in the working folder, and not the brief. `cstt`, `jq` and `ffmpeg` must be on PATH (or CSTT name the first), and the model's file must be there already: nothing is fetched. In the cage it needs the render node of the graphics card (`dev`) and what the driver reads about the card (`see` /sys/dev/char and /sys/devices), and no network at all (only=1 without reach). Tried so on 2026-12-31 with a minute of German on a Radeon RX 6800: 7 seconds, 4 of them for the shaders, which the driver translates anew each time, since the cage keeps nothing."
+
+env_extra = ["CSTT", "CSTT_CACHE"]
+
+# An hour of speech takes a minute on a graphics card and about half an hour on the processor alone.
+[[launches]]
+id = "cstt-order"
+argv = ["cstt-order", "--model", "{model}"]
+brief_via = "stdin"
+output = "text"
+timeout_secs = 21600
+
+[usage]
+tokens = "none: a recording is not counted in tokens"
+cost = "none: it runs on this machine"
+
+[output]
+flag = "none: the transcript is standard output, in the form the order wants (text, WebVTT or JSON)"
+final_text = "all of standard output"
+input_tokens = "none"
+output_tokens = "none"
+cache_tokens = "none"
+cost = "none"
+duration = "none"
+error_kind = "exit code 2 with a line on standard error"
+
+[exit_codes]
+done = "0"
+not_done = "2 (the order, the model's file, the recording or the device; standard error says which)"
+
+[origin]
+binary = "read"
+version = "read"
+headless = "read"
+model_flag = "read"
+list_models = "read"
+permissions_flag = "read"
+environment = "read"
+login = "read"
+quota_reading = "read"
+notes = "read"
+
+[origin.output]
+flag = "read"
+final_text = "read"
+input_tokens = "read"
+output_tokens = "read"
+cache_tokens = "read"
+cost = "read"
+duration = "read"
+error_kind = "read"
+
+[origin.exit_codes]
+done = "read"
+not_done = "read"

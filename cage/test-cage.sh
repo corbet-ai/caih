@@ -100,6 +100,16 @@ mkdir -p "$t/real" "$t/linked"; mv "$t/home/.config/caih/cage" "$t/real/cage"; l
 refused directory-holds-link-to-settings cage "$t/linked" "$t/home/tools/probe"
 # A link in DIR on the way to the settings, left again by "..", and one from the settings file itself.
 mkdir -p "$t/real/sub/deep" "$t/direct"; ln -s "$t/real/sub/deep" "$t/job/lnk"; ln -s "$t/real/cage/probe.sh" "$t/job/set"; ln -s "$t/job/set" "$t/direct/probe.sh"
+# A device is there when it is named, and only a character device below /dev can be.
+printf '#!/usr/bin/env bash\nif [ -c "$1" ]; then echo there; else echo absent; fi\n' > "$t/home/tools/looks"; chmod +x "$t/home/tools/looks"
+looks() { printf 'program=%s; see=("%s"); dev=(%s)\n' "$t/home/tools/looks" "$t/home/tools" "$1" > "$t/real/cage/looks.sh"; cage "$t/job" looks "$2" 2>&1; }
+device=''; for p in /dev/tty0 /dev/kvm /dev/fuse /dev/dri/renderD128; do if [ -c "$p" ]; then device=$p; break; fi; done
+if [ -n "$device" ]; then
+  check device-not-named "$(looks '' "$device")" absent
+  check device-named "$(looks "$device" "$device")" there
+fi
+for p in /etc/passwd /dev/../etc/passwd /dev /dev/fd /dev/not-there; do looks "$p" "$p" >/dev/null; check "no-device $p" $? 125; done
+rm "$t/real/cage/looks.sh"
 refused link-left-by-dots env CAGE_DIR="$t/job/lnk/../../cage" HOME="$t/home" "$BASH" "$here/cage" "$t/job" probe
 refused settings-file-through-dir env CAGE_DIR="$t/direct" HOME="$t/home" "$BASH" "$here/cage" "$t/job" probe
 rm "$t/job/lnk" "$t/job/set"

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# cstt-order --model ID: write down the recording of an order, on this machine, with `cstt` (corbet-ai/cair).
+#
+# `cai job` starts it in the working folder of the order. The recording, its language and the form that is wanted stand in
+# `order.json` there; the brief is not read, a speech model takes no instructions. The transcript goes to standard output.
+#
+# CSTT names the program where it is not on PATH, CSTT_CACHE the folder of its models.
+set -euo pipefail
+die() { echo "cstt-order: $1" >&2; exit 2; }
+[ $# = 2 ] && [ "$1" = --model ] || die "usage: cstt-order --model ID, in a folder with an order.json"
+order() { jq -r "$1" order.json; }
+files=$(order '.inputs | length')
+[ "$files" = 1 ] || die "one recording at a time, and the order has $files files"
+# Of several forms any will do: the first that there is.
+form=$(order '[.want.media_types // ["text/plain"] | .[] | {"text/plain": "text", "text/vtt": "vtt", "application/json": "json"}[.] // empty][0] // empty')
+[ -n "$form" ] || die "a transcript is text/plain, text/vtt or application/json, not $(order '.want.media_types | join(", ")')"
+args=(--model "$2" --to "$form")
+language=$(order '.inputs[0].language // empty'); [ -z "$language" ] || args+=(--language "$language")
+# In the background: whoever works at this machine goes first.
+exec nice -n 19 "${CSTT:-cstt}" "${args[@]}" "$(order '.inputs[0].path')"

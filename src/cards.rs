@@ -278,6 +278,7 @@ const EMBEDDED_CARDS: &[(&str, &str)] = &[
         include_str!("../cards/claude-notebook.toml"),
     ),
     ("codex", include_str!("../cards/codex.toml")),
+    ("cstt-order", include_str!("../cards/cstt-order.toml")),
     ("opencode", include_str!("../cards/opencode.toml")),
 ];
 

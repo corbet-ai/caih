@@ -21,6 +21,7 @@ counts, `CAGE_DIR` names another folder), a shell file that runs outside the cag
     program=/opt/tool/bin/tool        # default: the harness as found on PATH
     see=("$HOME/.local/share/tool")   # shown read-only
     write=("$HOME/.tool/login.json")  # shown writable; name a file, not a tree
+    dev=(/dev/dri/renderD128)         # devices it may use: here the graphics card, for computing only
     pass=(TOOL_KEY)                   # variables handed in
     TOOL_KEY=$(pass show tool)
     lan=1                             # only when it must reach a private network
