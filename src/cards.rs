@@ -268,6 +268,7 @@ pub fn read_card(dir: &Path, harness: &str) -> Result<(HarnessCard, Vec<String>)
 /// The cards of this repository (`cards/*.toml`), compiled in: name and text.
 const EMBEDDED_CARDS: &[(&str, &str)] = &[
     ("agy", include_str!("../cards/agy.toml")),
+    ("caig-order", include_str!("../cards/caig-order.toml")),
     ("claude", include_str!("../cards/claude.toml")),
     ("claude-fla", include_str!("../cards/claude-fla.toml")),
     ("claude-free", include_str!("../cards/claude-free.toml")),

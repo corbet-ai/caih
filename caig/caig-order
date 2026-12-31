@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# caig-order --model ID: have the text of an order spoken, with `caig speak` (corbet-ai/caig).
+#
+# `cai job` starts it in the working folder of the order. The text, who speaks it and what is to come back stand in
+# `order.json` there; `brief.md` is not read, because it ends with lines about files, and every word of a text is spoken. The
+# sound goes into `files/`. What the sender should know besides is a line that starts with `note: `: `cai job` hands it on.
+#
+# CAIG names the program where it is not on PATH. The key comes in GEMINI_API_KEY.
+set -euo pipefail
+die() { echo "caig-order: $1" >&2; exit 2; }
+[ $# = 2 ] && [ "$1" = --model ] || die "usage: caig-order --model ID, in a folder with an order.json"
+order() { jq -r "$1" order.json; }
+[ "$(order '.inputs | length')" = 0 ] || die "what is spoken is the brief: a text goes there, not into a file"
+[ "$(order '.want.count')" = 1 ] || die "one sound an order"
+# Of several forms any will do: the first that there is.
+form=$(order '[.want.media_types[] | {"audio/wav": "wav", "audio/flac": "flac", "audio/mpeg": "mp3", "audio/ogg": "ogg"}[.] // empty][0] // empty')
+[ -n "$form" ] || die "speech is audio/wav, audio/flac, audio/mpeg or audio/ogg, not $(order '.want.media_types | join(", ")')"
+mapfile -t voices < <(order '.want | if .speakers then .speakers | to_entries[] | "\(.key)=\(.value)" else .voice // empty end')
+# Whoever names nobody gets the voice of the provider's own examples, and is told so: then it can be asked for again.
+unnamed=''; [ ${#voices[@]} -gt 0 ] || { voices=(kore); unnamed=1; }
+args=(--json --model "$2" --out speech.wav)
+for voice in "${voices[@]}"; do args+=(--voice "$voice"); done
+language=$(order '.want.language // empty'); [ -z "$language" ] || args+=(--language "$language")
+manner=$(order '.want.manner // empty'); [ -z "$manner" ] || args+=(--manner "$manner")
+# Without a sound the line says why, and nothing is left to do.
+line=$(order .brief | "${CAIG:-caig}" speak "${args[@]}") || { code=$?; printf '%s\n' "$line"; exit "$code"; }
+[ -z "$unnamed" ] || echo "note: no voice was named, so kore spoke" >&2
+# At the end of what these models can speak, 16384 tokens or eleven minutes, they leave out sentences and call it complete.
+[ "$(jq '.usage.output_tokens // 0' <<< "$line")" -lt 16384 ] ||
+  echo "note: this is as long as the model can speak in one go, so sentences may be missing: give the text in parts" >&2
+if [ "$form" = wav ]; then mv speech.wav files/; else
+  codec=(); [ "$form" != ogg ] || codec=(-c:a libopus)
+  ffmpeg -nostdin -v error -i speech.wav "${codec[@]}" "files/speech.$form" && rm speech.wav
+fi
+jq -c '.result = ($ARGS.positional | join(", "))' --args "${voices[@]}" <<< "$line"

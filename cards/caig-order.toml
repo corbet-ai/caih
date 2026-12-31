@@ -1,0 +1,65 @@
+harness = "caig-order"
+binary = "caig-order"
+version = "launcher script (unversioned); starts caig 0.3.0 (corbet-ai/caig)"
+headless = "cd {workdir} && caig-order --model {model}"
+model_flag = "--model <ID> (needed; a speech model of the Gemini API)"
+list_models = "none; `caig voices` lists who can speak"
+permissions_flag = "none: a speech model has no tools"
+environment = ["CAIG", "GEMINI_API_KEY", "PATH"]
+login = "a key of the Gemini API in GEMINI_API_KEY"
+quota_reading = "none: a refusal says what is used up and when to come back"
+notes = "No language model: it speaks the brief of an order, every word of it. It reads `order.json`, which `cai job` leaves in the working folder, and not `brief.md`. The sound is written to `files/speech.<form>`. `caig`, `jq` and `ffmpeg` must be on PATH (or CAIG name the first). Tried on 2026-12-31: 3 seconds for a sentence, a minute for twelve minutes of speech. A text beyond what the model can speak in one go comes back as whole although sentences are missing, so its length has to be kept to the limit in caip, `data/prompt/gemini-3.8-flash-tts.toml`."
+
+env_extra = ["CAIG", "GEMINI_API_KEY"]
+
+# Up to ten minutes for the provider, and three waits of a minute for its limit of calls a minute.
+[[launches]]
+id = "caig-order"
+argv = ["caig-order", "--model", "{model}"]
+brief_via = "stdin"
+output = "claude-json"
+timeout_secs = 3600
+
+[usage]
+tokens = "in the answer's JSON; 25 tokens of output are one second of sound"
+cost = "none with a project that has no payment method"
+
+[output]
+flag = "none: one JSON line in the form of Claude Code"
+final_text = ".result, the name of the voice"
+input_tokens = ".usage.input_tokens"
+output_tokens = ".usage.output_tokens"
+cache_tokens = "none"
+cost = "none"
+duration = "none"
+error_kind = ".error.type and .retry_after; exit code 2 with a line on standard error for an order that cannot be sent"
+
+[exit_codes]
+done = "0"
+not_done = "1 (the provider), 2 (the order)"
+
+[origin]
+binary = "read"
+version = "read"
+headless = "read"
+model_flag = "read"
+list_models = "read"
+permissions_flag = "read"
+environment = "read"
+login = "read"
+quota_reading = "read"
+notes = "read"
+
+[origin.output]
+flag = "read"
+final_text = "read"
+input_tokens = "read"
+output_tokens = "read"
+cache_tokens = "read"
+cost = "read"
+duration = "read"
+error_kind = "read"
+
+[origin.exit_codes]
+done = "read"
+not_done = "read"

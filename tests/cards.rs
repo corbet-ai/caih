@@ -11,6 +11,7 @@ fn repo_harness_cards_parse_and_have_unique_ids() {
     assert_eq!(ids.len(), cards.len());
     let expected = HashSet::from([
         "agy",
+        "caig-order",
         "claude",
         "claude-fla",
         "claude-free",

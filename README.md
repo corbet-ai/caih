@@ -18,6 +18,7 @@ The programs the cards start, and their neighbours, live in folders of their own
 | [`clcd/`](clcd/README.md) | Claude Code: `claude-go`, `claude-free`, `claude-fla`, `claude-local`; with `ask` a single question without it |
 | [`cocd/`](cocd/README.md) | opencode: `opencode-run` |
 | [`cant/`](cant/README.md) | Anthropic API with a spending cap: `creditrun` |
+| [`caig/`](caig/README.md) | a text spoken aloud by the Gemini API: `caig-order` |
 | [`cstt/`](cstt/README.md) | recordings to text on this machine: `cstt-order` |
 | [`sessions/`](sessions/README.md) | `chat-export` |
 | [`cage/`](cage/README.md) | `cage`: run one harness so that it writes one directory only |

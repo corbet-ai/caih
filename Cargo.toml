@@ -1,13 +1,13 @@
 [package]
 name = "caih"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 description = "Harnesses and safe subprocess execution, structured error classification, and output parsing"
 repository = "https://git.corbet.ch/corbet-ai/caih"
 publish = true
 # The launcher and worker scripts are not part of the library package.
-exclude = ["/cage", "/clcd", "/cstt", "/cocd", "/cant", "/sessions", "/ccdx", "/cgmn", "/cgrk"]
+exclude = ["/cage", "/caig", "/clcd", "/cstt", "/cocd", "/cant", "/sessions", "/ccdx", "/cgmn", "/cgrk"]
 
 [[bin]]
 name = "caih"
